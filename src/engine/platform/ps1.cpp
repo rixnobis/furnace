@@ -319,6 +319,14 @@ void DivPlatformPS1::writeMask(unsigned int regLo, unsigned int& mask, int ch, b
   }
 }
 
+// the channel's noise/reverb/pitch-mod state -> its NON/EON/PMON bits (only changed bits
+// are written). voice 0 cannot be pitch-modulated (there is no voice before it).
+void DivPlatformPS1::writeSpecial(int ch) {
+  writeMask(PS1_PMON_LO,pmonMask,ch,chan[ch].pitchMod && ch>0);
+  writeMask(PS1_NON_LO,nonMask,ch,chan[ch].noise);
+  writeMask(PS1_EON_LO,eonMask,ch,chan[ch].reverb);
+}
+
 void DivPlatformPS1::acquire(short** buf, size_t len) {
   for (int i=0; i<24; i++) {
     oscBuf[i]->begin(len);
@@ -354,6 +362,23 @@ void DivPlatformPS1::tick(bool sysTick) {
       }
       chan[i].freqChanged=true;
     }
+    // Special macro: the per-voice noise/reverb/pitch-mod enables, live (the hardware reads
+    // NON/EON/PMON every sample, so a voice can switch between noise and its sample mid-note).
+    if (chan[i].std.ex1.had) {
+      chan[i].noise=chan[i].std.ex1.val&PS1_SPECIAL_NOISE;
+      chan[i].reverb=chan[i].std.ex1.val&PS1_SPECIAL_REVERB;
+      chan[i].pitchMod=chan[i].std.ex1.val&PS1_SPECIAL_PMOD;
+      chan[i].specialChanged=true;
+    }
+    // Noise Freq macro: the noise clock is global (SPUCNT bits 13-8), so the last voice to
+    // write it in a tick wins, the same as 1Dxx.
+    if (chan[i].std.duty.had) {
+      unsigned char nf=chan[i].std.duty.val&0x3f;
+      if (nf!=noiseFreq) {
+        noiseFreq=nf;
+        writeCtrl();
+      }
+    }
     if (chan[i].volumeChanged) {
       int v=isMuted[i]?0:(chan[i].outVol*PS1_VOL_MAX)/127;
       // fixed volume mode only: never let a negative level reach bit 15 (sweep mode).
@@ -374,10 +399,8 @@ void DivPlatformPS1::tick(bool sysTick) {
           voiceWrite(i,PS1_START,sampleOff[s]>>3);
           voiceWrite(i,PS1_ADSR1,chan[i].adsr1);
           voiceWrite(i,PS1_ADSR2,chan[i].adsr2);
-          // voice 0 cannot be pitch-modulated (there is no voice before it).
-          writeMask(PS1_PMON_LO,pmonMask,i,chan[i].pitchMod && i>0);
-          writeMask(PS1_NON_LO,nonMask,i,chan[i].noise);
-          writeMask(PS1_EON_LO,eonMask,i,chan[i].reverb);
+          writeSpecial(i);
+          chan[i].specialChanged=false;
           spuWrite((i<16)?PS1_KON_LO:PS1_KON_HI,1<<(i&15));
         }
       }
@@ -387,6 +410,12 @@ void DivPlatformPS1::tick(bool sysTick) {
       chan[i].keyOn=false;
       chan[i].keyOff=false;
       chan[i].freqChanged=false;
+    }
+    // a change without a key-on this tick (a key-on writes them above, in the same order
+    // as before the Special macro existed)
+    if (chan[i].specialChanged) {
+      writeSpecial(i);
+      chan[i].specialChanged=false;
     }
   }
 }
@@ -401,9 +430,11 @@ int DivPlatformPS1::dispatch(DivCommand c) {
       chan[c.chan].adsr1=env.getHwADSR1();
       chan[c.chan].adsr2=env.getHwADSR2();
       chan[c.chan].useEnv=env.useEnv;
-      chan[c.chan].reverb=env.reverb;
-      chan[c.chan].noise=env.noise;
-      chan[c.chan].pitchMod=env.pitchMod;
+      // noise/reverb/pitch mod start off on every note; the Special macro (ex1) sets them
+      // from its first tick, which runs before the key-on below.
+      chan[c.chan].reverb=false;
+      chan[c.chan].noise=false;
+      chan[c.chan].pitchMod=false;
       if (c.value!=DIV_NOTE_NULL) {
         chan[c.chan].sample=ins->amiga.getSample(c.value);
         chan[c.chan].pitchTable=samplePitchTable.get(chan[c.chan].sample);

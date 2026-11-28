@@ -43,6 +43,8 @@ enum {
   L_GROOVE,
   L_SPEED,
   L_JUMP,
+  L_SPECIAL,
+  L_NOISE_MACRO,
   L_MAX
 };
 
@@ -56,6 +58,8 @@ const char* lossNames[L_MAX]={
   "groove (more than one speed)",
   "speeds above 31 ticks per row (clamped to 31)",
   "jumps (the target order is converted with the channel state of the order listed before it)",
+  "instruments whose Special macro changes during a note (its first value is exported)",
+  "instruments with a Noise Freq macro (not exported; the noise clock comes from 1Dxx only)",
 };
 
 struct Cell {
@@ -136,6 +140,8 @@ void DivExportXMP::run() {
   for (int i=0; i<insCount; i++) {
     DivInstrument* ins=e->song.ins[i];
     if (hasMacros(ins)) loss[L_MACROS]++;
+    if (!ps1SpecialStatic(ins)) loss[L_SPECIAL]++;
+    if (ins->std.dutyMacro.len) loss[L_NOISE_MACRO]++;
     std::map<int,int> local;
     for (int n=0; n<96; n++) {
       int fn=n+60;
@@ -171,7 +177,7 @@ void DivExportXMP::run() {
   const unsigned short* regs=(const unsigned short*)ps1->getRegisterPool();
   bool anyNoise=false;
   for (int i=0; i<insCount; i++) {
-    if (e->song.ins[i]->type==DIV_INS_PS1 && e->song.ins[i]->ps1.noise) anyNoise=true;
+    if (ps1SpecialAny(e->song.ins[i])&PS1_SPECIAL_NOISE) anyNoise=true;
   }
   if (!anyNoise) noiseInit=0;
   for (int o=0; o<sub->ordersLen; o++) {
@@ -353,11 +359,14 @@ void DivExportXMP::run() {
     bool loop=s->loop && s->loopEnd>s->loopStart;
     unsigned int flags=(loop?1:0);
     unsigned int adsr=0x000f;
+    // the per-voice enables are the Special macro's, for any instrument type (the platform
+    // applies it to all of them); a macro that changes mid-note is counted as a loss above.
+    int special=ps1SpecialFirst(ins);
+    if (special&PS1_SPECIAL_REVERB) flags|=8;
+    if (special&PS1_SPECIAL_NOISE) flags|=16;
+    if (special&PS1_SPECIAL_PMOD) flags|=32;
     if (ins->type==DIV_INS_PS1) {
       flags|=4;
-      if (ins->ps1.reverb) flags|=8;
-      if (ins->ps1.noise) flags|=16;
-      if (ins->ps1.pitchMod) flags|=32;
       adsr=ins->ps1.getHwADSR1()|((unsigned int)ins->ps1.getHwADSR2()<<16);
     }
     w->writeI((int)smpOffset[sr.smp]);

@@ -1082,9 +1082,17 @@ struct DivInstrumentKlattsch {
 };
 
 // version byte at the start of the "ps" feature payload.
-#define PS1_INS_FORMAT_VERSION 2
+// 2: flag bit 3 = envelope off.
+// 3: the reverb/noise/pitch-mod flag bits (0-2) are no longer written; they became the
+// Special macro (a version <3 file with any of them set loads as a one-value Special macro).
+#define PS1_INS_FORMAT_VERSION 3
 
-// PS1 SPU envelope and per-voice flags. the envelope maps 1:1 onto the ADSR1/ADSR2 voice
+// bits of the PS1 Special macro (ex1), SNES order: the per-voice NON/EON/PMON enables.
+#define PS1_SPECIAL_NOISE 1
+#define PS1_SPECIAL_REVERB 2
+#define PS1_SPECIAL_PMOD 4
+
+// PS1 SPU envelope. the envelope maps 1:1 onto the ADSR1/ADSR2 voice
 // registers (psx-spx, "SPU Volume and ADSR Generator").
 struct DivInstrumentPS1 {
   unsigned char ar; // attack rate 0-127 (shift<<2|step, 0=fastest)
@@ -1096,7 +1104,6 @@ struct DivInstrumentPS1 {
   bool srExp; // exponential sustain
   unsigned char rr; // release shift 0-31
   bool rrExp; // exponential release
-  bool reverb, noise, pitchMod;
   // false: the hardware envelope jumps to full and holds (getHwADSR*), volume comes from macros
   bool useEnv;
 
@@ -1145,9 +1152,6 @@ struct DivInstrumentPS1 {
     srExp(false),
     rr(8),
     rrExp(false),
-    reverb(false),
-    noise(false),
-    pitchMod(false),
     useEnv(true) {}
 };
 

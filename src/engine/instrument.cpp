@@ -904,9 +904,6 @@ bool DivInstrumentPS1::operator==(const DivInstrumentPS1& other) {
     _C(srExp) &&
     _C(rr) &&
     _C(rrExp) &&
-    _C(reverb) &&
-    _C(noise) &&
-    _C(pitchMod) &&
     _C(useEnv)
   );
 }
@@ -1786,8 +1783,9 @@ void DivInstrument::writeFeaturePS(SafeWriter* w) {
   w->writeC(PS1_INS_FORMAT_VERSION);
   w->writeS(ps1.getADSR1());
   w->writeS(ps1.getADSR2());
-  // version 2: bit 3 = envelope off
-  w->writeC((ps1.reverb?1:0)|(ps1.noise?2:0)|(ps1.pitchMod?4:0)|(ps1.useEnv?0:8));
+  // flag byte: bits 0-2 (reverb/noise/pitch mod before version 3) are always 0 now;
+  // bit 3 = envelope off (version 2).
+  w->writeC(ps1.useEnv?0:8);
 
   FEATURE_END;
 }
@@ -3469,10 +3467,20 @@ void DivInstrument::readFeaturePS(SafeReader& reader, short version) {
     if (reader.tell()+2<=endOfFeat) ps1.setADSR2(reader.readS());
     if (reader.tell()<endOfFeat) {
       unsigned char flags=reader.readC();
-      ps1.reverb=flags&1;
-      ps1.noise=flags&2;
-      ps1.pitchMod=flags&4;
       if (psVersion>=2) ps1.useEnv=!(flags&8);
+      // before version 3 these were per-instrument enables applied at key-on: bit 0 reverb,
+      // bit 1 noise, bit 2 pitch mod. they load as a one-value Special macro, which holds
+      // the same bits for the whole note. the "MA" feature is written before "ps", so the
+      // file's own macros are already in place here.
+      if (psVersion<3 && (flags&7)) {
+        int bits=((flags&1)?PS1_SPECIAL_REVERB:0)|((flags&2)?PS1_SPECIAL_NOISE:0)|((flags&4)?PS1_SPECIAL_PMOD:0);
+        if (std.ex1Macro.len==0) {
+          std.ex1Macro.len=1;
+          std.ex1Macro.val[0]=bits;
+        } else {
+          logW("PS1 instrument: old reverb/noise/pitch mod flags %d dropped, a Special macro is already present",bits);
+        }
+      }
     }
   }
 

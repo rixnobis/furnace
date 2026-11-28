@@ -27,16 +27,39 @@
 // the noise clock the platform starts with after a reset (SPUCNT bits 13-8)
 #define PS1_NOISE_DEFAULT 0x20
 
+// Special macro (ex1, PS1_SPECIAL_* bits) as the exports see it: the bits a note can ever
+// have (OR over the values), whether they stay the same for the whole note (no macro, or one
+// value with no delay, or every value equal), and the bits from the first macro tick.
+static inline int ps1SpecialAny(const DivInstrument* ins) {
+  int r=0;
+  for (int i=0; i<ins->std.ex1Macro.len; i++) r|=ins->std.ex1Macro.val[i];
+  return r&7;
+}
+static inline int ps1SpecialFirst(const DivInstrument* ins) {
+  const DivInstrumentMacro& m=ins->std.ex1Macro;
+  return (m.len>0 && m.delay==0)?(m.val[0]&7):0;
+}
+static inline bool ps1SpecialStatic(const DivInstrument* ins) {
+  const DivInstrumentMacro& m=ins->std.ex1Macro;
+  if (m.len==0) return true;
+  if (m.delay>0 && (m.val[0]&7)) return false;
+  for (int i=1; i<m.len; i++) {
+    if ((m.val[i]&7)!=(m.val[0]&7)) return false;
+  }
+  return true;
+}
+
 // Sony PlayStation SPU, emulated by the pcsx-redux core (sound/ps1spu).
 // note on/off with samples, per-instrument ADSR, volume, panning, the per-voice
-// reverb/noise/pitch-mod enable bits, reverb presets (system flags) and the noise clock (1Dxx).
+// reverb/noise/pitch-mod enable bits (Special macro), reverb presets (system flags) and the
+// noise clock (1Dxx, Noise Freq macro).
 class DivPlatformPS1: public DivDispatch {
   struct Channel: public SharedChannel {
     int sample;
     bool volumeChanged;
     unsigned char panL, panR;
     unsigned short adsr1, adsr2;
-    bool reverb, noise, pitchMod, useEnv;
+    bool reverb, noise, pitchMod, useEnv, specialChanged;
     Channel(bool linear=true):
       SharedChannel(127,linear),
       sample(-1),
@@ -48,7 +71,8 @@ class DivPlatformPS1: public DivDispatch {
       reverb(false),
       noise(false),
       pitchMod(false),
-      useEnv(true) {}
+      useEnv(true),
+      specialChanged(false) {}
   };
   Channel chan[24];
   DivDispatchOscBuffer* oscBuf[24];
@@ -85,6 +109,7 @@ class DivPlatformPS1: public DivDispatch {
   void voiceWrite(int ch, unsigned int reg, unsigned short val);
   void uploadSamples();
   void writeMask(unsigned int regLo, unsigned int& mask, int ch, bool on, bool force=false);
+  void writeSpecial(int ch);
   void writeCtrl();
   void writeReverb();
   unsigned int reverbBase();

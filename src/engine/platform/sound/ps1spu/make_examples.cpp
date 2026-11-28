@@ -241,7 +241,11 @@ int main(int argc, char** argv) {
       ins->amiga.initSample=smp;
       ins->ps1.setADSR1((unsigned short)a1);
       ins->ps1.setADSR2((unsigned short)a2);
-      ins->ps1.reverb=rev;
+      // reverb send: a one-value Special macro
+      if (rev) {
+        ins->std.ex1Macro.len=1;
+        ins->std.ex1Macro.val[0]=PS1_SPECIAL_REVERB;
+      }
       e.addInstrumentPtr(ins);
     } else if (strcmp(kind,"cell")==0) {
       int ch, row, ins, vol, pl, pr, delay;
