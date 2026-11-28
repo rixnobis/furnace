@@ -331,7 +331,7 @@ jobs:
         tar -zcv -f ../${{ steps.package-identify.outputs.filename }} furnace
 
     - name: Upload artifact
-      if: ${{ github.repository == 'tildearrow/furnace' && github.ref_name == 'master' }}
+      if: ${{ github.repository == 'rixnobis/furnace' && github.ref_name == 'ps1' }}
       uses: actions/upload-artifact@v7.0.1
       with:
         name: ${{ steps.package-identify.outputs.id }}
