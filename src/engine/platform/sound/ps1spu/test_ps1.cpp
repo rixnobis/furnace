@@ -1909,6 +1909,42 @@ int main(int argc, char** argv) {
     printf("envoff: %s\n",ok?"PASS":"FAIL");
     return ok?0:1;
   }
+  if (strcmp(mode,"clock")==0) {
+    // custom clock: the output rate follows it and a note stays in tune at that rate.
+    // control: the default clock.
+    bool ok=true;
+    // system clocks: stock, +8.8% (48 kHz out), half (22.05 kHz out)
+    const int clocks[3]={0,36864000,16934400};
+    for (int c=0; c<3; c++) {
+      DivConfig f;
+      if (clocks[c]) f.set("customClock",clocks[c]);
+      DivPlatformPS1 p;
+      p.init(&e,24,rate,f);
+      p.renderSamples(0);
+      std::vector<short> L(p.rate,0), R(p.rate,0);
+      p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,0));
+      p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+      const size_t tickLen=p.rate/60;
+      for (size_t pos=0; pos<L.size(); pos+=tickLen) {
+        p.tick(true);
+        size_t n=std::min(tickLen,L.size()-pos);
+        short* bufs[2]={&L[pos],&R[pos]};
+        p.acquire(bufs,n);
+      }
+      int out=p.rate;
+      p.quit();
+      // rising zero crossings over the last 0.9 s
+      int cross=0;
+      for (size_t i=L.size()/10+1; i<L.size(); i++) if (L[i-1]<0 && L[i]>=0) cross++;
+      double hz=cross/0.9;
+      bool want=out==(clocks[c]?clocks[c]/768:44100);
+      bool tune=fabs(hz-1000.0)<3.0;
+      printf("customClock %8d: output rate %d (%s), tone %.1f Hz (%s)\n",clocks[c],out,want?"OK":"FAIL",hz,tune?"in tune":"FAIL");
+      ok=ok&&want&&tune;
+    }
+    printf("clock: %s\n",ok?"PASS":"FAIL");
+    return ok?0:1;
+  }
   if (strcmp(mode,"adsr")==0) {
     const size_t win=rate/20; // 50 ms
     std::vector<short> L, R;

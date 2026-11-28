@@ -3361,6 +3361,13 @@ bool FurnaceGUI::drawSysConf(int chan, int sysPos, DivSystem type, DivConfig& fl
     if (ImGui::Checkbox(_("Custom clock rate"),&usingCustomClock)) {
       if (usingCustomClock) {
         customClock=MIN_CUSTOM_CLOCK;
+        // start from the clock the chip runs at now
+        if (chan>=0) {
+          DivDispatch* disp=e->getDispatch(chan);
+          if (disp!=NULL && disp->chipClock>=MIN_CUSTOM_CLOCK && disp->chipClock<=MAX_CUSTOM_CLOCK) {
+            customClock=disp->chipClock;
+          }
+        }
       } else {
         customClock=0;
       }
@@ -3371,6 +3378,10 @@ bool FurnaceGUI::drawSysConf(int chan, int sysPos, DivSystem type, DivConfig& fl
       if (customClock<MIN_CUSTOM_CLOCK) customClock=0;
       if (customClock>MAX_CUSTOM_CLOCK) customClock=MAX_CUSTOM_CLOCK;
       altered=true;
+    }
+    if (type==DIV_SYSTEM_PS1) {
+      int ps1Clock=(customClock>=MIN_CUSTOM_CLOCK)?customClock:(int)(PS1SPUBridge::RATE*768);
+      ImGui::TextWrapped(_("system clock %d Hz, SPU output %d Hz (clock / 768)"),ps1Clock,ps1Clock/768);
     }
     ImGui::Unindent();
 

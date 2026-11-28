@@ -735,7 +735,7 @@ void DivPlatformPS1::notifyInsDeletion(void* ins) {
 }
 
 void DivPlatformPS1::notifyPitchTable(int sample) {
-  samplePitchTable.update<Channel>(chan,24,parent->song.tuning,chipClock,CHIP_FREQBASE,PS1_MAX_PITCH,false,parent->song.compatFlags.linearPitch,sample);
+  samplePitchTable.update<Channel>(chan,24,parent->song.tuning,rate,CHIP_FREQBASE,PS1_MAX_PITCH,false,parent->song.compatFlags.linearPitch,sample);
 }
 
 unsigned int DivPlatformPS1::getMaxFreq(int ch) {
@@ -743,9 +743,13 @@ unsigned int DivPlatformPS1::getMaxFreq(int ch) {
 }
 
 void DivPlatformPS1::setFlags(const DivConfig& flags) {
-  // the SPU mixes at a fixed 44.1 kHz; pitch 0x1000 is 44100 Hz.
-  chipClock=PS1SPUBridge::RATE;
-  rate=PS1SPUBridge::RATE;
+  // chipClock is the system clock (33.8688 MHz); the SPU makes one sample per 768 of them,
+  // 44.1 kHz on a stock console, where pitch 0x1000 is 44100 Hz. a custom clock is another
+  // crystal: the core still steps once per output sample, so envelopes and reverb scale with
+  // it, and the pitch table follows the output rate so notes stay in tune.
+  chipClock=PS1SPUBridge::RATE*768;
+  CHECK_CUSTOM_CLOCK;
+  rate=chipClock/768;
   for (int i=0; i<24; i++) {
     oscBuf[i]->setRate(rate);
   }
