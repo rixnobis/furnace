@@ -1,7 +1,7 @@
 // Ours. Headless positive/negative control for DivPlatformPS1.
 // Instantiates the platform directly with a bare DivEngine (never init()ed) as parent,
 // holding one 44100 Hz 1 kHz sine sample and one Amiga-type instrument.
-// usage: ps1spu_test <on|off|two|time|fmt|adsr|pan|reverb|noise|pmod|special|sweep|hints|rvbregs|spu|upload> <out.wav>
+// usage: ps1spu_test <on|off|two|time|fmt|adsr|pan|reverb|noise|pmod|special|sweep|hints|rvbregs|spu|upload|osc> <out.wav>
 //   on/off: one instance, note on / no note, 0.5 s
 //   two:    instances A (note on) and B (no note) rendered alternately, tick by tick, 0.5 s
 //   time:   one instance, note on, 10 s, prints the wall time of the render loop
@@ -19,6 +19,10 @@
 //   spu [tmpdir] [other.vag]: SPU ADPCM sample depth: on-disk id 0xE1 and foreign guard,
 //           conversion, loop flags, VAG round trip, PS1 loop hint, upload as stored
 //   upload <song.fur> <bank.vab>: uploaded SPU RAM bytes of each sample vs the VAB bodies
+//   osc:    per-voice oscilloscope: through the bridge, a keyed voice at full volume traces,
+//           a keyed voice at volume 0 stays flat until its volume is raised, a voice never
+//           keyed stays flat, and the mix is the same with or without the voice output;
+//           through the platform, the playing channel's osc buffer traces, an idle one is flat
 #include <array>
 #include <math.h>
 #include <stdio.h>
@@ -1925,6 +1929,128 @@ static int uploadArm(const char* songPath, const char* vabPath) {
   _exit((compared>0 && equal==compared)?0:1);
 }
 
+// written entries of an osc buffer over [0,end): nonzero count and peak magnitude.
+// -1 means "hold", nothing written there.
+static void oscStats(const DivDispatchOscBuffer* b, unsigned end, int& nonZero, int& peak) {
+  nonZero=0; peak=0;
+  for (unsigned i=0; i<end; i++) {
+    short v=b->data[i];
+    if (v==-1) continue;
+    if (v!=0) nonZero++;
+    int m=v<0?-v:v;
+    if (m>peak) peak=m;
+  }
+}
+
+static int oscArm(DivEngine& e) {
+  int fails=0;
+  // bridge: three voices on one looped 1 kHz sine. voice 0 full volume, voice 1 volume 0,
+  // voice 2 never keyed. the voice-1 control tells the after-volume tap from the raw and
+  // enveloped ones, which would trace there while its volume is 0.
+  {
+    PS1SPUBridge b;
+    const int n=28*64;
+    std::vector<short> pcm(n);
+    for (int i=0; i<n; i++) pcm[i]=(short)round(16000.0*sin(2.0*M_PI*i/44.1));
+    std::vector<unsigned char> adpcm(PS1SPUBridge::encodedSize(n));
+    size_t bytes=PS1SPUBridge::encodeADPCM(pcm.data(),n,0,n,adpcm.data(),adpcm.size());
+    b.writeRAM(0x1000,adpcm.data(),bytes);
+    for (int v=0; v<3; v++) {
+      unsigned base=0xc00+v*16;
+      unsigned short vol=(v==0)?0x3fff:0;
+      b.writeReg(base+0,vol);
+      b.writeReg(base+2,vol);
+      b.writeReg(base+4,0x1000);
+      b.writeReg(base+6,0x1000>>3);
+      b.writeReg(base+8,0x000f);
+      b.writeReg(base+10,0x0000);
+    }
+    b.writeReg(0xd88,0x0003);
+    const size_t frames=44100/10, half=frames/2;
+    std::vector<short> L(frames), R(frames);
+    std::vector<std::vector<short>> voice(PS1SPUBridge::VOICES,std::vector<short>(frames,0x5555));
+    short* vp[PS1SPUBridge::VOICES];
+    for (int v=0; v<PS1SPUBridge::VOICES; v++) vp[v]=voice[v].data();
+    b.render(L.data(),R.data(),half,vp);
+    // voice 1 was keyed with the others: raising its volume now, without a new key-on, has
+    // to make it trace from here on, which shows it was running while it stayed flat.
+    b.writeReg(0xc10,0x3fff);
+    b.writeReg(0xc12,0x3fff);
+    short* vp2[PS1SPUBridge::VOICES];
+    for (int v=0; v<PS1SPUBridge::VOICES; v++) vp2[v]=voice[v].data()+half;
+    b.render(L.data()+half,R.data()+half,frames-half,vp2);
+    for (int v=0; v<3; v++) {
+      int nz[2]={0,0}, peak=0;
+      for (size_t i=0; i<frames; i++) {
+        if (voice[v][i]!=0) nz[i>=half]++;
+        int m=voice[v][i]<0?-voice[v][i]:voice[v][i];
+        if (m>peak) peak=m;
+      }
+      bool ok;
+      const char* what;
+      if (v==0) { ok=nz[0]>(int)half/2 && nz[1]>(int)half/2; what="full volume"; }
+      else if (v==1) { ok=nz[0]==0 && nz[1]>(int)half/2; what="keyed at volume 0, raised to full at the half"; }
+      else { ok=nz[0]==0 && nz[1]==0; what="never keyed"; }
+      printf("bridge voice %d (%s): nonzero first half=%d/%u second half=%d/%u peak=%d -> %s\n",v,what,nz[0],(unsigned)half,nz[1],(unsigned)(frames-half),peak,ok?"PASS":"FAIL");
+      if (!ok) fails++;
+    }
+    // the voice trace against the mix: voice 0 alone, centred, so mix L == voice 0 up to
+    // the main volume.
+    printf("bridge RMS first half, mix L=%.1f voice 0=%.1f\n",rmsOf(L,0,half),rmsOf(voice[0],0,half));
+    // without the voices argument the ring is not read and the mix is unchanged
+    PS1SPUBridge c;
+    c.writeRAM(0x1000,adpcm.data(),bytes);
+    for (int v=0; v<3; v++) {
+      unsigned base=0xc00+v*16;
+      unsigned short vol=(v==0)?0x3fff:0;
+      c.writeReg(base+0,vol); c.writeReg(base+2,vol); c.writeReg(base+4,0x1000);
+      c.writeReg(base+6,0x1000>>3); c.writeReg(base+8,0x000f); c.writeReg(base+10,0x0000);
+    }
+    c.writeReg(0xd88,0x0003);
+    std::vector<short> L2(frames), R2(frames);
+    c.render(L2.data(),R2.data(),half);
+    c.writeReg(0xc10,0x3fff);
+    c.writeReg(0xc12,0x3fff);
+    c.render(L2.data()+half,R2.data()+half,frames-half);
+    bool same=(L==L2 && R==R2);
+    printf("mix with vs without voice output: %s -> %s\n",same?"identical":"DIFFERENT",same?"PASS":"FAIL");
+    if (!same) fails++;
+  }
+  // platform: channel 0 plays, channel 1 idle; read their osc buffers.
+  {
+    DivSample* s=newSample(44100,44100);
+    for (unsigned int i=0; i<s->samples; i++) s->data16[i]=(short)round(16000.0*sin(2.0*M_PI*1000.0*i/44100));
+    int si=addSample(e,s);
+    int ins=addPS1Ins(e,si,false,false,false);
+    DivPlatformPS1 p;
+    p.init(&e,24,44100,DivConfig());
+    p.renderSamples(0);
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,ins));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+    const size_t total=44100/4, tickLen=44100/60;
+    std::vector<short> L(total), R(total);
+    size_t pos=0;
+    while (pos<total) {
+      p.tick(true);
+      size_t n=std::min(tickLen,total-pos);
+      short* bufs[2]={&L[pos],&R[pos]};
+      p.acquire(bufs,n);
+      pos+=n;
+    }
+    for (int ch=0; ch<2; ch++) {
+      DivDispatchOscBuffer* b=p.getOscBuffer(ch);
+      int nz, peak;
+      oscStats(b,b->needle>>16,nz,peak);
+      bool ok=(ch==0)?(nz>(int)(b->needle>>17)):(nz==0);
+      printf("platform channel %d (%s): osc nonzero=%d of %u entries, peak=%d -> %s\n",ch,ch==0?"note on":"idle",nz,b->needle>>16,peak,ok?"PASS":"FAIL");
+      if (!ok) fails++;
+    }
+    p.quit();
+  }
+  printf("osc: %s\n",fails?"FAIL":"ALL PASS");
+  return fails?1:0;
+}
+
 int main(int argc, char** argv) {
   const char* mode=argc>1?argv[1]:"on";
   if (strcmp(mode,"spu")==0) return spuArm(argc>2?argv[2]:"/tmp",argc>3?argv[3]:NULL);
@@ -1937,6 +2063,10 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"xmrel")==0) return xmRelArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
+  if (strcmp(mode,"osc")==0) {
+    DivEngine e;
+    return oscArm(e);
+  }
   if (strcmp(mode,"reverb")==0 || strcmp(mode,"noise")==0 || strcmp(mode,"pmod")==0 || strcmp(mode,"special")==0 || strcmp(mode,"sweep")==0 || strcmp(mode,"hints")==0) {
     DivEngine e;
     if (strcmp(mode,"hints")==0) return hintsArm(e);

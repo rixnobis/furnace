@@ -21,6 +21,7 @@
 
 #include <stdint.h>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -92,6 +93,9 @@ class impl final : public SPUInterface {
         return m_overlay;
     }
     uint32_t getTransferAddr() final { return spuAddr; }
+    uint16_t getCtrl() final { return readCtrl(); }
+    bool getDMAWaiting() final { return m_dmaWaiting; }
+    void setDMAWaiting(bool waiting) final { m_dmaWaiting = waiting; }
     void resetCaptureBuffer() final;
     void writeDMAMem(uint16_t *, int) final;
     void readDMAMem(uint16_t *, int) final;
@@ -351,9 +355,6 @@ class impl final : public SPUInterface {
     // Set from the UI thread, read by the mixer at key-on.
     std::mutex m_overlayMutex;
     std::shared_ptr<const Overlay> m_overlay;
-    // The note each replaced original sounds at pitch 1000h, by signature. A signature names
-    // the sample's content, so an entry never goes stale. Mixer thread only.
-    std::unordered_map<uint64_t, double> m_overlayNotes;
     void startOverlay(SPUCHAN *voice);
     std::condition_variable m_mixerWake;
     std::condition_variable m_cpuWake;
@@ -507,6 +508,8 @@ class impl final : public SPUInterface {
     // CPU cycle at which the last sound RAM write DMA's data lands and SPUSTAT bits 7 and 9 rise;
     // 0 while they are low. CPU thread only: the bits are put in at read time.
     uint64_t m_writeDMALandedCycle = 0;
+    // See SPUInterface::getDMAWaiting. CPU thread only.
+    bool m_dmaWaiting = false;
     uint16_t spuIrq = 0;
     // Sound RAM transfer address, in bytes.
     uint32_t spuAddr = 0;
@@ -601,6 +604,36 @@ class impl final : public SPUInterface {
     float m_channelDebugData[MAXCHAN][DEBUG_SAMPLES];
     char m_channelTag[MAXCHAN][CHANNEL_TAG] = {};
     unsigned m_currentDebugSample = 0;
+
+    // Voice scopes. While the scope window is open the mixer records every voice's sample at
+    // each tap below into a ring indexed by the emulated sample clock, and the window reads it
+    // back from the UI thread.
+    static constexpr unsigned kScopeSamples = 8192;  // a power of two, about 186 ms
+    enum ScopeTap { ScopeRaw, ScopeEnveloped, ScopeLeft, ScopeRight, ScopeTaps };
+    void drawScopes();
+    void clearScopeChunk(int n);
+    void recordScope(ScopeTap tap, int ch, int ns, int32_t sample) {
+        if (!m_scopeChunk) return;
+        const unsigned index = (m_mixPos + ns) & (kScopeSamples - 1);
+        m_scope[tap][ch][index].store(std::clamp(sample, -32768, 32767), std::memory_order_relaxed);
+    }
+    std::atomic<bool> m_scopeRecording = false;  // written by the UI thread only
+    std::atomic<uint64_t> m_scopeHead = 0;       // written by the mixer thread only
+    std::atomic<uint64_t> m_scopeStart = 0;      // mixer thread: first sample of this recording
+    bool m_scopeChunk = false;                   // mixer thread: recording this chunk
+    // Relaxed atomics: the UI reads while the mixer writes, and a sample from the next pass
+    // only shows as a glitch in one frame of the trace.
+    // No initializer: std::atomic's default constructor already zeroes each element, and MSVC
+    // runs out of heap expanding a brace initializer over the whole array.
+    std::atomic<int16_t> m_scope[ScopeTaps][MAXCHAN][kScopeSamples];
+    int m_scopeTap = ScopeEnveloped;
+    bool m_scopeSplit = false;
+    bool m_scopeTrigger = true;
+    bool m_scopeAutoWindow = true;
+    int m_scopeWindow = 512;
+    bool m_scopeAutoColumns = true;
+    int m_scopeColumns = 4;
+    float m_scopeGain = 1.0f;
 };
 
 }  // namespace SPU

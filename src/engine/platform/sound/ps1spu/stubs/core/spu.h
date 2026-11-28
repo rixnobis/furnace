@@ -45,6 +45,9 @@ class SPUInterface {
     virtual std::shared_ptr<const SPU::Overlay> getOverlay() = 0;
     static constexpr size_t c_spuRamSize = 512 * 1024;
     virtual uint32_t getTransferAddr() = 0;
+    virtual uint16_t getCtrl() = 0;
+    virtual bool getDMAWaiting() = 0;
+    virtual void setDMAWaiting(bool) = 0;
     virtual void resetCaptureBuffer() = 0;
     virtual json getCfg() = 0;
     virtual void setCfg(const json &j) = 0;

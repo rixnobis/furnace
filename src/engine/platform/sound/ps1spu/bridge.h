@@ -32,8 +32,13 @@ class PS1SPUBridge {
     // copy len bytes into sound RAM at addr, through the transfer address/DMA path.
     // addr must be a multiple of 8, len a multiple of 2.
     void writeRAM(unsigned int addr, const unsigned char* data, size_t len);
+    // number of voices.
+    static const int VOICES=24;
     // advance the core by frames output samples (44.1 kHz) and copy them out.
-    void render(short* outL, short* outR, size_t frames);
+    // if voices is not NULL, also copy each voice's own output into voices[0..VOICES-1]
+    // (frames samples each; a NULL entry is skipped): the voice after its volume, the mean of
+    // its left and right sides, as the core's voice scope records it. 0 while the voice is off.
+    void render(short* outL, short* outR, size_t frames, short* const* voices=NULL);
 
     // encode 16-bit PCM to SPU ADPCM. loopStart<0 means one-shot; otherwise samples
     // [loopStart,loopEnd) repeat (both rounded to 28-sample blocks).
