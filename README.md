@@ -1,6 +1,6 @@
 # Furnace (chiptune tracker)
 
-> **this is a fork.** it adds a Sony PlayStation (PS1) SPU system to Furnace, emulated with the SPU core from [PCSX-Redux](https://github.com/grumpycoders/pcsx-redux): 24 voices, ADPCM samples, hardware ADSR and panning. the work lives on the `ps1` branch (the default here), and builds are on this fork's [Releases](https://github.com/rixnobis/furnace/releases) page as `ps1-preview-*`. not there yet: reverb, noise, pitch modulation and SPU dump export.
+> **this is a fork.** it adds a Sony PlayStation (PS1) SPU system to Furnace, emulated with the SPU core from [PCSX-Redux](https://github.com/grumpycoders/pcsx-redux): 24 voices, ADPCM samples and VAG import, hardware ADSR, reverb, noise and pitch modulation, plus SPU dump, XM and nugget xmplayer exports. the work lives on the `ps1` branch (the default here), and builds are on this fork's [Releases](https://github.com/rixnobis/furnace/releases) page as `ps1-preview-*`: Windows, Linux, and a Flatpak bundle (`io.github.rixnobis.FurnacePS1`, installs beside upstream Furnace; manifest in `flatpak/`).
 >
 > report PS1 problems on this fork's issues. everything below is upstream's README, unchanged.
 

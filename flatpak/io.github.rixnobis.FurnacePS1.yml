@@ -1,0 +1,58 @@
+# Furnace with the PS1 SPU target, branch ps1 of rixnobis/furnace.
+# Adapted from Flathub's org.tildearrow.furnace manifest; its own app id so it installs beside upstream Furnace.
+# Build: flatpak-builder --user --install-deps-from=flathub --repo=repo build flatpak/io.github.rixnobis.FurnacePS1.yml
+# Bundle: flatpak build-bundle repo furnace-ps1.flatpak io.github.rixnobis.FurnacePS1
+app-id: io.github.rixnobis.FurnacePS1
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: furnace
+rename-desktop-file: furnace.desktop
+rename-appdata-file: furnace.appdata.xml
+rename-icon: furnace
+desktop-file-name-suffix: ' (PS1)'
+
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --socket=pulseaudio
+  - --filesystem=xdg-run/pipewire-0
+  - --filesystem=home
+
+modules:
+  - name: rtmidi
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DRTMIDI_BUILD_TESTING=OFF
+    cleanup:
+      - /include
+      - /share/rtmidi
+      - /lib/pkgconfig
+    sources:
+      - type: archive
+        url: https://github.com/thestk/rtmidi/archive/refs/tags/6.0.0.tar.gz
+        sha256: ef7bcda27fee6936b651c29ebe9544c74959d0b1583b716ce80a1c6fea7617f0
+
+  - name: furnace
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DSYSTEM_SDL2=ON
+      - -DSYSTEM_ZLIB=ON
+      - -DSYSTEM_LIBSNDFILE=ON
+      - -DSYSTEM_FFTW=ON
+      - -DSYSTEM_FMT=ON
+      - -DSYSTEM_RTMIDI=ON
+      - -DSYSTEM_FREETYPE=ON
+      - -DSHOW_OPEN_ASSETS_MENU_ENTRY=ON
+      - -DFLATPAK_WORKAROUNDS=ON
+      - -DWITH_DEMOS=ON
+    cleanup:
+      - /share/icons/hicolor/*@*
+      - /share/icons/hicolor/1024x1024
+    sources:
+      - type: git
+        url: https://github.com/rixnobis/furnace.git
+        branch: ps1
+        commit: 9e77509d791a4e5a4b89eed9a7fe6e37121b1ea0
