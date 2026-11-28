@@ -1082,7 +1082,7 @@ struct DivInstrumentKlattsch {
 };
 
 // version byte at the start of the "ps" feature payload.
-#define PS1_INS_FORMAT_VERSION 1
+#define PS1_INS_FORMAT_VERSION 2
 
 // PS1 SPU envelope and per-voice flags. the envelope maps 1:1 onto the ADSR1/ADSR2 voice
 // registers (psx-spx, "SPU Volume and ADSR Generator").
@@ -1097,12 +1097,24 @@ struct DivInstrumentPS1 {
   unsigned char rr; // release shift 0-31
   bool rrExp; // exponential release
   bool reverb, noise, pitchMod;
+  // false: the hardware envelope jumps to full and holds (getHwADSR*), volume comes from macros
+  bool useEnv;
 
   unsigned short getADSR1() const {
     return (arExp?0x8000:0)|((ar&127)<<8)|((dr&15)<<4)|(sl&15);
   }
   unsigned short getADSR2() const {
     return (srExp?0x8000:0)|(srDec?0x4000:0)|((sr&127)<<6)|(rrExp?0x20:0)|(rr&31);
+  }
+  // what goes to the SPU. with useEnv off: fastest linear attack to 0x7FFF, slowest decay
+  // with SL 15, then sustain increasing at the fastest linear rate, so the level stays at
+  // full whatever the decay does first (SL 15 with a fast decay drops to half on silicon);
+  // release linear at the fastest rate, so a hard note off cuts.
+  unsigned short getHwADSR1() const {
+    return useEnv?getADSR1():0x00ff;
+  }
+  unsigned short getHwADSR2() const {
+    return useEnv?getADSR2():0x0000;
   }
   void setADSR1(unsigned short v) {
     arExp=v&0x8000;
@@ -1135,7 +1147,8 @@ struct DivInstrumentPS1 {
     rrExp(false),
     reverb(false),
     noise(false),
-    pitchMod(false) {}
+    pitchMod(false),
+    useEnv(true) {}
 };
 
 struct DivInstrumentPOD {

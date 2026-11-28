@@ -906,7 +906,8 @@ bool DivInstrumentPS1::operator==(const DivInstrumentPS1& other) {
     _C(rrExp) &&
     _C(reverb) &&
     _C(noise) &&
-    _C(pitchMod)
+    _C(pitchMod) &&
+    _C(useEnv)
   );
 }
 
@@ -1785,7 +1786,8 @@ void DivInstrument::writeFeaturePS(SafeWriter* w) {
   w->writeC(PS1_INS_FORMAT_VERSION);
   w->writeS(ps1.getADSR1());
   w->writeS(ps1.getADSR2());
-  w->writeC((ps1.reverb?1:0)|(ps1.noise?2:0)|(ps1.pitchMod?4:0));
+  // version 2: bit 3 = envelope off
+  w->writeC((ps1.reverb?1:0)|(ps1.noise?2:0)|(ps1.pitchMod?4:0)|(ps1.useEnv?0:8));
 
   FEATURE_END;
 }
@@ -3470,6 +3472,7 @@ void DivInstrument::readFeaturePS(SafeReader& reader, short version) {
       ps1.reverb=flags&1;
       ps1.noise=flags&2;
       ps1.pitchMod=flags&4;
+      if (psVersion>=2) ps1.useEnv=!(flags&8);
     }
   }
 

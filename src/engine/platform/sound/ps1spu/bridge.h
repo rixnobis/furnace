@@ -42,6 +42,9 @@ class PS1SPUBridge {
     // continuous stream (filter history carries across blocks; loop flags are ignored).
     // returns the number of samples written.
     static size_t decodeADPCM(const unsigned char* in, size_t len, short* out);
+    // run one voice's ADSR envelope through the core's own envelope code: key on at sample 0,
+    // key off at sample keyOffAt (never if keyOffAt>=frames). writes frames levels 0..0x7FFF.
+    static void envelope(unsigned short adsr1, unsigned short adsr2, size_t keyOffAt, unsigned short* out, size_t frames);
 
     PS1SPUBridge();
     ~PS1SPUBridge();

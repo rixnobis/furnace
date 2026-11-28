@@ -379,7 +379,7 @@ void DivExportXM::run() {
     w->write(keymap,96);
     // volume envelope from the hardware ADSR
     bool isPS1=ins->type==DIV_INS_PS1;
-    unsigned short a1=isPS1?ins->ps1.getADSR1():0x000f, a2=isPS1?ins->ps1.getADSR2():0x0000;
+    unsigned short a1=isPS1?ins->ps1.getHwADSR1():0x000f, a2=isPS1?ins->ps1.getHwADSR2():0x0000;
     if (isPS1) {
       if (ins->ps1.reverb) loss[L_REVERB]++;
       if (ins->ps1.noise) loss[L_NOISE]++;

@@ -124,6 +124,29 @@ void PS1SPUBridge::render(short* outL, short* outR, size_t total) {
 
 size_t PS1SPUBridge::encodedSize(size_t len) { return ((len + 27) / 28 + 1) * 16; }
 
+void PS1SPUBridge::envelope(unsigned short adsr1, unsigned short adsr2, size_t keyOffAt, unsigned short* out, size_t frames) {
+  using namespace PCSX::SPU;
+  AdsrEnvelope env;
+  env.reset();
+  // the same fields impl::decodeAdsrLow/High fill (members of impl, which owns a whole core;
+  // its ADSRFlags masks are private, so the psx-spx bit layout is spelled out here)
+  env.ex().get<exAttackModeExp>().value=(adsr1&0x8000)?1:0;
+  env.ex().get<exAttackRate>().value=(adsr1&0x7f00)>>8;
+  env.ex().get<exDecayRate>().value=(adsr1&0xf0)>>4;
+  env.ex().get<exSustainLevel>().value=adsr1&0xf;
+  env.ex().get<exSustainModeExp>().value=(adsr2&0x8000)?1:0;
+  env.ex().get<exSustainIncrease>().value=(adsr2&0x4000)?0:1;
+  env.ex().get<exSustainRate>().value=(adsr2&0x1fc0)>>6;
+  env.ex().get<exReleaseModeExp>().value=(adsr2&0x20)?1:0;
+  env.ex().get<exReleaseRate>().value=adsr2&0x1f;
+  env.keyOn();
+  bool on=true;
+  for (size_t i=0; i<frames; i++) {
+    int v=on?env.step(i>=keyOffAt,on,i):0;
+    out[i]=(unsigned short)std::max(0,std::min(0x7fff,v));
+  }
+}
+
 size_t PS1SPUBridge::decodeADPCM(const unsigned char* in, size_t len, short* out) {
     PCSX::ADPCM::Decoder dec;
     dec.reset();
