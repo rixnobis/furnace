@@ -22,10 +22,42 @@
 #include "../../engine/platform/sound/ps1spu/bridge.h"
 #include "imgui_internal.h"
 
+// the platform's fixed volume register maximum (PS1_VOL_MAX in platform/ps1.cpp)
+#define PS1_GUI_VOL_MAX 0x3fff
+
 #define PS1_RATE_TOOLTIP \
   if (ImGui::IsItemHovered()) { \
     ImGui::SetTooltip("%s",_("hardware register value: lower = faster")); \
   }
+
+// draws a 0..0x7FFF level curve into a frame; the part from markAt on is drawn in colorR with a
+// guide line at markAt (markAt>=lv.size(): none). returns whether the frame is hovered.
+static bool drawPS1Curve(const char* id, const std::vector<unsigned short>& lv, size_t markAt, const ImVec2& size, ImU32 color, ImU32 colorR, ImU32 colorS, float thick) {
+  ImDrawList* dl=ImGui::GetWindowDrawList();
+  ImGuiWindow* window=ImGui::GetCurrentWindow();
+  ImGuiStyle& style=ImGui::GetStyle();
+  ImVec2 minArea=window->DC.CursorPos;
+  ImRect rect=ImRect(minArea,ImVec2(minArea.x+size.x,minArea.y+size.y));
+  ImGui::ItemSize(size,style.FramePadding.y);
+  if (!ImGui::ItemAdd(rect,ImGui::GetID(id))) return false;
+  ImGui::RenderFrame(rect.Min,rect.Max,ImGui::GetColorU32(ImGuiCol_FrameBg),true,style.FrameRounding);
+  if (lv.empty()) return false;
+  int w=MAX(2,(int)size.x);
+  if (markAt<lv.size()) {
+    float koX=rect.Min.x+size.x*(float)markAt/(float)lv.size();
+    dl->AddLine(ImVec2(koX,rect.Min.y),ImVec2(koX,rect.Max.y),colorS);
+  }
+  ImVec2 prev;
+  for (int x=0; x<w; x++) {
+    size_t from=(size_t)x*lv.size()/w, to=MAX(from+1,(size_t)(x+1)*lv.size()/w);
+    unsigned short m=0;
+    for (size_t i=from; i<to && i<lv.size(); i++) m=MAX(m,lv[i]);
+    ImVec2 pt=ImVec2(rect.Min.x+x,rect.Max.y-(size.y-1.0f)*(float)m/32767.0f);
+    if (x>0) dl->AddLine(prev,pt,(from>=markAt)?colorR:color,thick);
+    prev=pt;
+  }
+  return ImGui::IsItemHovered();
+}
 
 // the envelope curve, run through the SPU core's own envelope code so it cannot disagree with
 // playback: key on, hold until the attack and decay have settled (at most 6 s), key off,
@@ -53,29 +85,34 @@ static void drawPS1Env(unsigned short a1, unsigned short a2, const ImVec2& size,
     lv.resize(MIN(lv.size(),end+rate/20));
   }
 
-  ImDrawList* dl=ImGui::GetWindowDrawList();
-  ImGuiWindow* window=ImGui::GetCurrentWindow();
-  ImGuiStyle& style=ImGui::GetStyle();
-  ImVec2 minArea=window->DC.CursorPos;
-  ImRect rect=ImRect(minArea,ImVec2(minArea.x+size.x,minArea.y+size.y));
-  ImGui::ItemSize(size,style.FramePadding.y);
-  if (!ImGui::ItemAdd(rect,ImGui::GetID("ps1Env"))) return;
-  ImGui::RenderFrame(rect.Min,rect.Max,ImGui::GetColorU32(ImGuiCol_FrameBg),true,style.FrameRounding);
-  if (lv.empty()) return;
-  int w=MAX(2,(int)size.x);
-  float koX=rect.Min.x+size.x*(float)keyOffAt/(float)lv.size();
-  dl->AddLine(ImVec2(koX,rect.Min.y),ImVec2(koX,rect.Max.y),colorS);
-  ImVec2 prev;
-  for (int x=0; x<w; x++) {
-    size_t from=(size_t)x*lv.size()/w, to=MAX(from+1,(size_t)(x+1)*lv.size()/w);
-    unsigned short m=0;
-    for (size_t i=from; i<to && i<lv.size(); i++) m=MAX(m,lv[i]);
-    ImVec2 pt=ImVec2(rect.Min.x+x,rect.Max.y-(size.y-1.0f)*(float)m/32767.0f);
-    if (x>0) dl->AddLine(prev,pt,(from>=keyOffAt)?colorR:color,thick);
-    prev=pt;
-  }
-  if (ImGui::IsItemHovered()) {
+  if (drawPS1Curve("ps1Env",lv,keyOffAt,size,color,colorR,colorS,thick)) {
     ImGui::SetTooltip(_("key off at %.2f s, shown %.2f s"),(float)keyOffAt/rate,(float)lv.size()/rate);
+  }
+}
+
+// the volume sweep curve of one side, run through the SPU core's voice volume code: the fixed
+// start level, then the sweep word, until the level stops moving (at most 4 s). shown as the
+// magnitude (a negative phase only flips the sign). cached per side and register pair.
+static void drawPS1Sweep(int side, unsigned short startRaw, unsigned short word, const ImVec2& size, ImU32 color, float thick) {
+  static unsigned int cKey[2]={0xffffffff,0xffffffff};
+  static std::vector<unsigned short> lv[2];
+  const size_t rate=PS1SPUBridge::RATE;
+  unsigned int key=((unsigned int)startRaw<<16)|word;
+  if (key!=cKey[side]) {
+    cKey[side]=key;
+    std::vector<short> raw(rate*4);
+    PS1SPUBridge::sweep(startRaw,word,raw.size(),raw.data());
+    size_t settle=0;
+    for (size_t i=raw.size(); i>1; i--) {
+      if (raw[i-1]!=raw[i-2]) { settle=i; break; }
+    }
+    lv[side].resize(MIN(raw.size(),MAX(rate/10,settle+settle/8+rate/20)));
+    for (size_t i=0; i<lv[side].size(); i++) lv[side][i]=(unsigned short)MIN(0x7fff,abs((int)raw[i]));
+  }
+  char id[16];
+  snprintf(id,sizeof(id),"ps1Sweep%d",side);
+  if (drawPS1Curve(id,lv[side],lv[side].size(),size,color,color,color,thick)) {
+    ImGui::SetTooltip(_("shown %.2f s"),(float)lv[side].size()/rate);
   }
 }
 
@@ -91,6 +128,18 @@ static const char* ps1ModeBits[4]={
 static void macroHoverPS1Noise(int id, float val, void* u) {
   int v=(int)val;
   ImGui::SetTooltip(_("%d: %d (shift %d, step %d)\nthe noise clock is shared by all voices: the last voice to set it wins"),id,v,v>>2,v&3);
+}
+
+// Sweep L/R macro value (bit 9 set, bit 8 exponential, bit 7 decrease, bits 0-6 rate)
+static void macroHoverPS1Sweep(int id, float val, void* u) {
+  int v=(int)val;
+  if (v==0) {
+    ImGui::SetTooltip(_("%d: no sweep change"),id);
+  } else if (!(v&512)) {
+    ImGui::SetTooltip(_("%d: ignored (bit 9 must be set, value 512 or more)"),id);
+  } else {
+    ImGui::SetTooltip(_("%d: sweep %s, %s, rate %d (shift %d, step %d)\nfrom the current level"),id,(v&128)?_("decrease"):_("increase"),(v&256)?_("exponential"):_("linear"),v&127,(v&127)>>2,v&3);
+  }
 }
 
 void FurnaceGUI::insEditPS1(DivInstrument* ins) {
@@ -170,6 +219,45 @@ void FurnaceGUI::insEditPS1(DivInstrument* ins) {
 
 
     ImGui::Text("ADSR: %.4X %.4X",ins->ps1.getHwADSR1(),ins->ps1.getHwADSR2());
+
+    ImGui::Separator();
+    for (int side=0; side<2; side++) {
+      bool& on=side?ins->ps1.sweepR:ins->ps1.sweepL;
+      bool& ex=side?ins->ps1.sweepExpR:ins->ps1.sweepExpL;
+      bool& dec=side?ins->ps1.sweepDecR:ins->ps1.sweepDecL;
+      bool& neg=side?ins->ps1.sweepNegR:ins->ps1.sweepNegL;
+      unsigned char& rate=side?ins->ps1.sweepRateR:ins->ps1.sweepRateL;
+      unsigned char& start=side?ins->ps1.sweepStartR:ins->ps1.sweepStartL;
+      ImGui::PushID(side);
+      P(ImGui::Checkbox(side?_("Sweep R"):_("Sweep L"),&on));
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s",_("the hardware volume sweep: at key on the volume is set to Start, then it moves by itself"));
+      }
+      if (on) {
+        if (ImGui::RadioButton(_("Linear"),!ex)) { PARAMETER
+          ex=false;
+        }
+        ImGui::SameLine();
+        if (ImGui::RadioButton(_("Exponential"),ex)) { PARAMETER
+          ex=true;
+        }
+        if (ImGui::RadioButton(_("Increase"),!dec)) { PARAMETER
+          dec=false;
+        }
+        ImGui::SameLine();
+        if (ImGui::RadioButton(_("Decrease"),dec)) { PARAMETER
+          dec=true;
+        }
+        P(ImGui::Checkbox(_("Phase invert"),&neg));
+        P(CWSliderScalar(_("Rate"),ImGuiDataType_U8,&rate,&_ZERO,&_ONE_HUNDRED_TWENTY_SEVEN)); rightClickable
+        PS1_RATE_TOOLTIP
+        P(CWSliderScalar(_("Start"),ImGuiDataType_U8,&start,&_ZERO,&_ONE_HUNDRED_TWENTY_SEVEN)); rightClickable
+        // the fixed level the platform writes at full channel volume and centre pan
+        unsigned short startRaw=(unsigned short)(((int)start*PS1_GUI_VOL_MAX)/127);
+        drawPS1Sweep(side,startRaw,ins->ps1.getSweepWord(side),ImVec2(MAX(160.0f*dpiScale,ImGui::GetContentRegionAvail().x),64.0f*dpiScale),ImGui::GetColorU32(uiColors[GUI_COLOR_FM_ENVELOPE]),dpiScale);
+      }
+      ImGui::PopID();
+    }
     ImGui::EndTabItem();
   }
 
@@ -179,6 +267,9 @@ void FurnaceGUI::insEditPS1(DivInstrument* ins) {
     macroList.push_back(FurnaceGUIMacroDesc(_("Pitch"),&ins->std.pitchMacro,-2048,2047,160,uiColors[GUI_COLOR_MACRO_PITCH],true,macroRelativeMode));
     macroList.push_back(FurnaceGUIMacroDesc(_("Noise Freq"),&ins->std.dutyMacro,0,63,160,uiColors[GUI_COLOR_MACRO_NOISE],false,NULL,macroHoverPS1Noise));
     macroList.push_back(FurnaceGUIMacroDesc(_("Special"),&ins->std.ex1Macro,0,3,64,uiColors[GUI_COLOR_MACRO_OTHER],false,NULL,NULL,true,ps1ModeBits));
+
+    macroList.push_back(FurnaceGUIMacroDesc(_("Sweep L"),&ins->std.ex2Macro,0,1023,160,uiColors[GUI_COLOR_MACRO_OTHER],false,NULL,macroHoverPS1Sweep));
+    macroList.push_back(FurnaceGUIMacroDesc(_("Sweep R"),&ins->std.ex3Macro,0,1023,160,uiColors[GUI_COLOR_MACRO_OTHER],false,NULL,macroHoverPS1Sweep));
 
     drawMacros(macroList,macroEditStateMacros,ins);
     ImGui::EndTabItem();

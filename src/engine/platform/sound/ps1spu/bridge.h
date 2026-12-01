@@ -45,6 +45,10 @@ class PS1SPUBridge {
     // run one voice's ADSR envelope through the core's own envelope code: key on at sample 0,
     // key off at sample keyOffAt (never if keyOffAt>=frames). writes frames levels 0..0x7FFF.
     static void envelope(unsigned short adsr1, unsigned short adsr2, size_t keyOffAt, unsigned short* out, size_t frames);
+    // run one voice volume side through the core's VoiceVolume: write the fixed volume startRaw,
+    // then sweepWord (the raw register values), and read the level (-0x8000..0x7FFF) at each of
+    // n output samples; out[0] is the level at the write, out[i] after i samples.
+    static void sweep(unsigned short startRaw, unsigned short sweepWord, size_t n, short* out);
 
     PS1SPUBridge();
     ~PS1SPUBridge();

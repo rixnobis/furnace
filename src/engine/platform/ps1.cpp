@@ -338,6 +338,11 @@ void DivPlatformPS1::acquire(short** buf, size_t len) {
   }
 }
 
+// Sweep macro value (bit 8 exponential, bit 7 decrease, bits 0-6 rate) -> sweep register word
+static unsigned short sweepMacroWord(int val) {
+  return 0x8000|((val&0x100)?0x4000:0)|((val&0x80)?0x2000:0)|(val&0x7f);
+}
+
 void DivPlatformPS1::tick(bool sysTick) {
   for (int i=0; i<24; i++) {
     chan[i].std.next();
@@ -379,14 +384,33 @@ void DivPlatformPS1::tick(bool sysTick) {
         writeCtrl();
       }
     }
+    // Sweep L/R macros (ex2/ex3): 0 = no change, otherwise bit 9 set, bit 8 exponential,
+    // bit 7 decrease, bits 0-6 rate; a sweep from the current level.
+    if (chan[i].std.ex2.had && chan[i].std.ex2.val>=512) chan[i].sweepPending[0]=sweepMacroWord(chan[i].std.ex2.val);
+    if (chan[i].std.ex3.had && chan[i].std.ex3.val>=512) chan[i].sweepPending[1]=sweepMacroWord(chan[i].std.ex3.val);
     if (chan[i].volumeChanged) {
-      int v=isMuted[i]?0:(chan[i].outVol*PS1_VOL_MAX)/127;
-      // fixed volume mode only: never let a negative level reach bit 15 (sweep mode).
-      if (v<0) v=0;
-      if (v>PS1_VOL_MAX) v=PS1_VOL_MAX;
-      voiceWrite(i,PS1_VOL_L,(unsigned short)((v*chan[i].panL)/255));
-      voiceWrite(i,PS1_VOL_R,(unsigned short)((v*chan[i].panR)/255));
+      // fixed volume levels (the value written is never negative: bit 15 would start a sweep).
+      // a side with a sweep at key-on gets its start level through the same scaling instead
+      // of the channel level, relative to the channel volume, then the sweep word.
+      for (int side=0; side<2; side++) {
+        int lvl=chan[i].outVol;
+        bool sweep=chan[i].keyOn && chan[i].keyOnSweep[side] && !isMuted[i];
+        if (sweep) lvl=(chan[i].outVol*chan[i].sweepStart[side])/127;
+        int v=isMuted[i]?0:(lvl*PS1_VOL_MAX)/127;
+        if (v<0) v=0;
+        if (v>PS1_VOL_MAX) v=PS1_VOL_MAX;
+        unsigned short w=(unsigned short)((v*(side?chan[i].panR:chan[i].panL))/255);
+        voiceWrite(i,side?PS1_VOL_R:PS1_VOL_L,w);
+        // the core needs the sweep write after the start level every time (no write elision here)
+        if (sweep) voiceWrite(i,side?PS1_VOL_R:PS1_VOL_L,chan[i].keyOnSweep[side]);
+      }
       chan[i].volumeChanged=false;
+    }
+    for (int side=0; side<2; side++) {
+      if (chan[i].sweepPending[side]) {
+        if (!isMuted[i]) voiceWrite(i,side?PS1_VOL_R:PS1_VOL_L,chan[i].sweepPending[side]);
+        chan[i].sweepPending[side]=0;
+      }
     }
     if (chan[i].freqChanged || chan[i].keyOn || chan[i].keyOff) {
       chan[i].freq=chan[i].calcFreq();
@@ -430,6 +454,11 @@ int DivPlatformPS1::dispatch(DivCommand c) {
       chan[c.chan].adsr1=env.getHwADSR1();
       chan[c.chan].adsr2=env.getHwADSR2();
       chan[c.chan].useEnv=env.useEnv;
+      chan[c.chan].keyOnSweep[0]=env.sweepL?env.getSweepWord(0):0;
+      chan[c.chan].keyOnSweep[1]=env.sweepR?env.getSweepWord(1):0;
+      chan[c.chan].sweepStart[0]=env.sweepStartL;
+      chan[c.chan].sweepStart[1]=env.sweepStartR;
+      chan[c.chan].sweepPending[0]=chan[c.chan].sweepPending[1]=0;
       // noise/reverb/pitch mod start off on every note; the Special macro (ex1) sets them
       // from its first tick, which runs before the key-on below.
       chan[c.chan].reverb=false;
@@ -495,6 +524,16 @@ int DivPlatformPS1::dispatch(DivCommand c) {
       chan[c.chan].panR=c.value2;
       chan[c.chan].volumeChanged=true;
       break;
+    case DIV_CMD_PS1_SWEEP_L:
+    case DIV_CMD_PS1_SWEEP_R:
+    case DIV_CMD_PS1_SWEEP_L_EXP:
+    case DIV_CMD_PS1_SWEEP_R_EXP: {
+      // from the side's current level; xx bit 7 = decrease, bits 0-6 = rate
+      bool exp=(c.cmd==DIV_CMD_PS1_SWEEP_L_EXP || c.cmd==DIV_CMD_PS1_SWEEP_R_EXP);
+      bool right=(c.cmd==DIV_CMD_PS1_SWEEP_R || c.cmd==DIV_CMD_PS1_SWEEP_R_EXP);
+      chan[c.chan].sweepPending[right?1:0]=0x8000|(exp?0x4000:0)|((c.value&0x80)?0x2000:0)|(c.value&0x7f);
+      break;
+    }
     case DIV_CMD_PITCH:
       chan[c.chan].pitch=c.value;
       chan[c.chan].freqChanged=true;

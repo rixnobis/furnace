@@ -59,6 +59,7 @@ enum {
   L_KEYMAP,
   L_JUMP,
   L_INS_LIMIT,
+  L_SWEEP,
   L_MAX
 };
 
@@ -83,6 +84,7 @@ const char* lossNames[L_MAX]={
   "keys with no sample and no free XM sample slot to keep them silent",
   "jumps (the target order is converted with the channel state of the order listed before it)",
   "notes selecting an instrument past XM's 128 (written with no instrument)",
+  "volume sweep (instruments with a sweep or Sweep macro, 20xx-23xx effects; not exported)",
 };
 
 // PS1 ADSR, per sample at 44100 Hz, sampled every tick: a 12-point envelope is the best plain XM
@@ -247,6 +249,7 @@ void DivExportXM::run() {
               loss[L_JUMP]++;
               break;
             case 0x0b: if (otherFx>=0) loss[L_EXTRA_FX]++; otherFx=0x0b; otherFxv=fv; loss[L_JUMP]++; break;
+            case 0x20: case 0x21: case 0x22: case 0x23: loss[L_SWEEP]++; break;
             default: loss[L_EFFECT]++; break;
           }
         }
@@ -386,6 +389,7 @@ void DivExportXM::run() {
     if (special&PS1_SPECIAL_REVERB) loss[L_REVERB]++;
     if (special&PS1_SPECIAL_NOISE) loss[L_NOISE]++;
     if (special&PS1_SPECIAL_PMOD) loss[L_PMOD]++;
+    if (ps1SweepUsed(ins)) loss[L_SWEEP]++;
     ADSRSim sim;
     sim.start(a1,a2);
     int pts[12][2];

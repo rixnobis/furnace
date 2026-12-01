@@ -1,7 +1,7 @@
 // Ours. Headless positive/negative control for DivPlatformPS1.
 // Instantiates the platform directly with a bare DivEngine (never init()ed) as parent,
 // holding one 44100 Hz 1 kHz sine sample and one Amiga-type instrument.
-// usage: ps1spu_test <on|off|two|time|fmt|adsr|pan|reverb|noise|pmod|special|rvbregs|spu|upload> <out.wav>
+// usage: ps1spu_test <on|off|two|time|fmt|adsr|pan|reverb|noise|pmod|special|sweep|rvbregs|spu|upload> <out.wav>
 //   on/off: one instance, note on / no note, 0.5 s
 //   two:    instances A (note on) and B (no note) rendered alternately, tick by tick, 0.5 s
 //   time:   one instance, note on, 10 s, prints the wall time of the render loop
@@ -11,6 +11,9 @@
 //   reverb: 10 ms burst with reverb off/presets: tail RMS after the dry end, tail length
 //   noise:  NON on/off: spectral flatness/centroid, centroid vs noise clock (1Dxx)
 //   pmod:   voice 0 5 Hz sine modulating voice 1 1 kHz (PMON): frequency range
+//   sweep [out.wav]: voice volume sweep: the core's VoiceVolume through the bridge, the platform
+//           (instrument sweep L vs flat R, effect 20xx, a volume write stops it); writes the sweep
+//           render to out.wav and the no-sweep control to out.wav.flat.wav
 //   rvbregs <song.fur> [out.fur]: reverb register flags: derived work area per preset,
 //           .fur round trip of custom registers, overflow warnings
 //   spu [tmpdir] [other.vag]: SPU ADPCM sample depth: on-disk id 0xE1 and foreign guard,
@@ -93,6 +96,8 @@ static bool samePS1(const DivInstrument& a, const DivInstrument& b) {
 #define CHK(f) if (x.f!=y.f) { printf("  MISMATCH %s: %d != %d\n",#f,(int)x.f,(int)y.f); ok=false; }
   CHK(ar) CHK(arExp) CHK(dr) CHK(sl) CHK(sr) CHK(srDec) CHK(srExp) CHK(rr) CHK(rrExp)
   CHK(useEnv)
+  CHK(sweepL) CHK(sweepR) CHK(sweepExpL) CHK(sweepExpR) CHK(sweepDecL) CHK(sweepDecR) CHK(sweepNegL) CHK(sweepNegR)
+  CHK(sweepRateL) CHK(sweepRateR) CHK(sweepStartL) CHK(sweepStartR)
 #undef CHK
   const DivInstrumentMacro& ma=a.std.ex1Macro;
   const DivInstrumentMacro& mb=b.std.ex1Macro;
@@ -103,12 +108,15 @@ static bool samePS1(const DivInstrument& a, const DivInstrument& b) {
 }
 
 static int fmtArm() {
+  bool sweepFmtOK=false;
   DivInstrument a;
   a.type=DIV_INS_PS1;
   a.name="psx";
   a.ps1.ar=60; a.ps1.arExp=true; a.ps1.dr=9; a.ps1.sl=5;
   a.ps1.sr=77; a.ps1.srDec=true; a.ps1.srExp=true; a.ps1.rr=21; a.ps1.rrExp=true;
   a.std.ex1Macro.len=1; a.std.ex1Macro.val[0]=PS1_SPECIAL_REVERB|PS1_SPECIAL_PMOD; a.ps1.useEnv=false;
+  a.ps1.sweepL=true; a.ps1.sweepExpL=true; a.ps1.sweepDecL=false; a.ps1.sweepNegL=true; a.ps1.sweepRateL=0x2a; a.ps1.sweepStartL=33;
+  a.ps1.sweepR=true; a.ps1.sweepExpR=false; a.ps1.sweepDecR=true; a.ps1.sweepNegR=false; a.ps1.sweepRateR=0x55; a.ps1.sweepStartR=100;
   printf("in-memory DIV_INS_PS1=%d ADSR1=%04x ADSR2=%04x\n",(int)DIV_INS_PS1,a.ps1.getADSR1(),a.ps1.getADSR2());
 
   SafeWriter w;
@@ -181,6 +189,38 @@ static int fmtArm() {
   }
   bool futOK=samePS1(a,d);
   printf("future ps v%d (+3 unknown bytes): %s\n",PS1_INS_FORMAT_VERSION+1,futOK?"known fields equal, rest skipped":"FAIL");
+
+  // version 4: sweep words at payload +10..+13 (L, R) and start levels at +14, +15. flip one byte of
+  // the L word (rate bit 0): the round trip must notice
+  {
+    bool pos=buf[psOff+4]==4 && (buf[psOff+10]|(buf[psOff+11]<<8))==a.ps1.getSweepWord(0) &&
+      (buf[psOff+12]|(buf[psOff+13]<<8))==a.ps1.getSweepWord(1) && buf[psOff+14]==33 && buf[psOff+15]==100;
+    printf("v4 sweep payload: words %04x %04x starts %d %d: %s\n",buf[psOff+10]|(buf[psOff+11]<<8),buf[psOff+12]|(buf[psOff+13]<<8),buf[psOff+14],buf[psOff+15],pos?"OK":"FAIL");
+    std::vector<unsigned char> sb(buf,buf+len);
+    sb[psOff+10]^=0x01;
+    DivInstrument sc;
+    SafeReader sr(sb.data(),len);
+    sc.readInsData(sr,DIV_ENGINE_VERSION,NULL);
+    bool sCaught=!samePS1(a,sc);
+    printf("sweep negative control: flip byte @%u: %s\n",(unsigned)(psOff+10),sCaught?"mismatch caught":"FAIL (not caught)");
+    // a v3 payload (no sweep bytes, version byte 3) loads with the sweeps off and the defaults
+    std::vector<unsigned char> v3(buf,buf+psOff+2);
+    unsigned short fl3=(buf[psOff+2]|(buf[psOff+3]<<8))-6;
+    v3.push_back(fl3&0xff); v3.push_back(fl3>>8);
+    v3.insert(v3.end(),buf+psOff+4,buf+psOff+4+fl3);
+    v3[psOff+4]=3;
+    v3.insert(v3.end(),buf+psOff+4+fl3+6,buf+len);
+    unsigned int blk3=v3.size()-8;
+    memcpy(&v3[4],&blk3,4);
+    DivInstrument v3i;
+    SafeReader r3(v3.data(),v3.size());
+    v3i.readInsData(r3,DIV_ENGINE_VERSION,NULL);
+    DivInstrumentPS1 def;
+    bool v3OK=!v3i.ps1.sweepL && !v3i.ps1.sweepR && v3i.ps1.sweepRateL==def.sweepRateL && v3i.ps1.sweepRateR==def.sweepRateR &&
+      v3i.ps1.sweepStartL==0 && v3i.ps1.sweepStartR==0 && v3i.ps1.getADSR1()==a.ps1.getADSR1() && v3i.ps1.getADSR2()==a.ps1.getADSR2();
+    printf("v3 payload loads with sweeps off, ADSR kept: %s\n",v3OK?"OK":"FAIL");
+    sweepFmtOK=pos && sCaught && v3OK;
+  }
 
   // helper mapping
   bool mapOK=insTypeFromFile(DIV_INS_FILE_PS1)==DIV_INS_PS1 &&
@@ -275,7 +315,7 @@ static int fmtArm() {
   }
   printf("migration: %s\n",migOK?"OK":"FAIL");
   w.finish();
-  return (typeOK && rtOK && caught && v1OK && futOK && mapOK && migOK)?0:1;
+  return (typeOK && rtOK && caught && v1OK && futOK && mapOK && migOK && sweepFmtOK)?0:1;
 }
 
 static double rmsOf(const std::vector<short>& v, size_t from, size_t n) {
@@ -312,6 +352,143 @@ static size_t renderNote(DivEngine& e, DivPlatformPS1& ps1, int panL, int panR, 
   }
   ps1.quit();
   return offPos;
+}
+
+// ---- volume sweep arm ----
+
+static int addSample(DivEngine& e, DivSample* s);
+static int addPS1Ins(DivEngine& e, int sample, bool reverb, bool noise, bool pitchMod);
+static DivSample* newSample(int len, int rate);
+
+static bool monotonic(const std::vector<short>& v, bool up) {
+  for (size_t i=1; i<v.size(); i++) if (up?(v[i]<v[i-1]):(v[i]>v[i-1])) return false;
+  return true;
+}
+
+static bool constant(const std::vector<short>& v) {
+  for (size_t i=1; i<v.size(); i++) if (v[i]!=v[0]) return false;
+  return true;
+}
+
+// sweep rate 0x30: shift 12 step 0, one step of 7 every 2 samples (a full swing in 0.21 s)
+#define SWEEP_FAST 0x30
+
+static int sweepArm(DivEngine& e, const char* wavPath) {
+  const int rate=44100;
+  const size_t tickLen=rate/60;
+  bool ok=true;
+  auto verdict=[&](const char* what, bool pass) {
+    printf("  %s: %s\n",what,pass?"OK":"FAIL");
+    if (!pass) ok=false;
+  };
+
+  // (1) bridge: the core's VoiceVolume
+  {
+    const size_t n=44100;
+    std::vector<short> inc(n), dec(n), exd(n), ctl(n);
+    PS1SPUBridge::sweep(0,0x8000|SWEEP_FAST,n,inc.data());
+    PS1SPUBridge::sweep(0x3fff,0xa000|SWEEP_FAST,n,dec.data());
+    PS1SPUBridge::sweep(0x3fff,0xe000|SWEEP_FAST,n,exd.data());
+    PS1SPUBridge::sweep(0x2000,0x2000,n,ctl.data());
+    printf("bridge: linear increase from 0: %d -> %d; linear decrease from full: %d -> %d; exponential decrease: %d -> %d; fixed control: %d..%d\n",
+      inc[0],inc[n-1],dec[0],dec[n-1],exd[0],exd[n-1],ctl[0],ctl[n-1]);
+    verdict("increase starts at 0, reaches 0x7fff, monotonic",inc[0]==0 && inc[n-1]==0x7fff && monotonic(inc,true));
+    verdict("decrease starts full, reaches 0, monotonic",dec[0]>=0x7ffe && dec[n-1]==0 && monotonic(dec,false));
+    int firstHalf=exd[0]-exd[n/2], secondHalf=exd[n/2]-exd[n-1];
+    printf("  exponential decrease drops %d in the first half, %d in the second\n",firstHalf,secondHalf);
+    verdict("exponential decrease is convex",firstHalf>secondHalf && secondHalf>0 && monotonic(exd,false));
+    verdict("fixed volume control stays constant at 0x4000",constant(ctl) && ctl[0]==0x4000);
+  }
+
+  // (2) platform: instrument with sweep L on (increase from 0), sweep R off
+  DivSample* smp=newSample(rate,rate);
+  for (int i=0; i<rate; i++) smp->data16[i]=(short)round(16000.0*sin(2.0*M_PI*1000.0*i/rate));
+  int ss=addSample(e,smp);
+  int insSweep=addPS1Ins(e,ss,false,false,false);
+  e.song.ins[insSweep]->ps1.sweepL=true;
+  e.song.ins[insSweep]->ps1.sweepRateL=SWEEP_FAST;
+  int insFlat=addPS1Ins(e,ss,false,false,false);
+  int insHalf=addPS1Ins(e,ss,false,false,false);
+  e.song.ins[insHalf]->ps1.sweepL=true;
+  e.song.ins[insHalf]->ps1.sweepStartL=64;
+  e.song.ins[insHalf]->ps1.sweepRateL=0x7c; // shift 31: effectively frozen at the start level
+
+  struct Step {
+    int tick;
+    DivCommand cmd;
+  };
+  auto render=[&](int ins, const std::vector<Step>& steps, size_t total, std::vector<short>& L, std::vector<short>& R) {
+    L.assign(total,0); R.assign(total,0);
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,ins));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+    size_t pos=0;
+    int tick=0;
+    while (pos<total) {
+      for (const Step& st: steps) if (st.tick==tick) p.dispatch(st.cmd);
+      p.tick(true);
+      size_t n=std::min(tickLen,total-pos);
+      short* bufs[2]={&L[pos],&R[pos]};
+      p.acquire(bufs,n);
+      pos+=n;
+      tick++;
+    }
+    p.quit();
+  };
+  const int ticks=30;
+  const size_t total=tickLen*ticks;
+  std::vector<short> L, R, fL, fR;
+  render(insSweep,{},total,L,R);
+  render(insFlat,{},total,fL,fR);
+  if (wavPath) {
+    writeWav(wavPath,L,R,rate);
+    String flatPath=String(wavPath)+".flat.wav";
+    writeWav(flatPath.c_str(),fL,fR,rate);
+  }
+  auto tickRms=[&](const std::vector<short>& v, int t) { return rmsOf(v,t*tickLen,tickLen); };
+  printf("platform: sweep L increase from 0 (R off), RMS per tick L:");
+  for (int t=0; t<ticks; t+=3) printf(" %.0f",tickRms(L,t));
+  printf("\n  R:");
+  for (int t=0; t<ticks; t+=3) printf(" %.0f",tickRms(R,t));
+  printf("\n  flat control L:");
+  for (int t=0; t<ticks; t+=3) printf(" %.0f",tickRms(fL,t));
+  printf("\n");
+  bool rises=tickRms(L,0)<tickRms(L,6) && tickRms(L,6)<tickRms(L,12) && tickRms(L,12)<tickRms(L,18) && tickRms(L,2)<0.5*tickRms(L,29);
+  verdict("sweep L rises from near silence to the full level",rises);
+  bool flatR=true;
+  for (int t=1; t<ticks; t++) if (fabs(tickRms(R,t)-tickRms(R,1))>0.03*tickRms(R,1)) flatR=false;
+  verdict("sweep R off stays flat",flatR && tickRms(R,1)>1000);
+  bool ctrl=true;
+  for (int t=1; t<ticks; t++) if (fabs(tickRms(fL,t)-tickRms(fL,1))>0.03*tickRms(fL,1)) ctrl=false;
+  verdict("control (no sweep) L stays flat at the level R holds",ctrl && fabs(tickRms(fL,1)-tickRms(R,1))<0.03*tickRms(R,1));
+  verdict("sweep L ends at the control level",fabs(tickRms(L,29)-tickRms(fL,29))<0.05*tickRms(fL,29));
+
+  // start level: 64/127 of the channel level, then frozen
+  render(insHalf,{},total,L,R);
+  double ratio=tickRms(L,5)/tickRms(R,5);
+  printf("start level 64 with a frozen sweep: L/R RMS ratio %.3f (want %.3f)\n",ratio,64.0/127.0);
+  verdict("start level is scaled like the channel volume",fabs(ratio-64.0/127.0)<0.03 && fabs(tickRms(L,25)-tickRms(L,5))<0.03*tickRms(L,5));
+
+  // effect 20xx on a playing note: from the current (full) level, decreasing; a volume write stops it
+  render(insFlat,{{10,DivCommand(DIV_CMD_PS1_SWEEP_L,0,0x80|SWEEP_FAST)},{20,DivCommand(DIV_CMD_VOLUME,0,100)}},total,L,R);
+  printf("effect 20xx at tick 10 (decrease), volume write at tick 20, RMS per tick L:");
+  for (int t=8; t<28; t+=2) printf(" %.0f",tickRms(L,t));
+  printf("\n  R:");
+  for (int t=8; t<28; t+=2) printf(" %.0f",tickRms(R,t));
+  printf("\n");
+  verdict("level before the effect is the full level",fabs(tickRms(L,9)-tickRms(fL,9))<0.03*tickRms(fL,9));
+  verdict("effect starts moving the level from the current one",tickRms(L,11)<0.97*tickRms(L,9) && tickRms(L,13)<tickRms(L,11) && tickRms(L,15)<tickRms(L,13));
+  bool stopped=tickRms(L,22)>0 && fabs(tickRms(L,24)-tickRms(L,22))<0.03*tickRms(L,22) && fabs(tickRms(L,28)-tickRms(L,22))<0.03*tickRms(L,22);
+  verdict("volume column write at tick 20 stops the sweep (L flat again, back up to 100/127)",stopped && tickRms(L,22)>tickRms(L,19));
+  verdict("effect leaves R alone until the volume write",fabs(tickRms(R,17)-tickRms(R,9))<0.03*tickRms(R,9));
+
+  // the right side, exponential, 22xx/23xx: moves R, not L
+  render(insFlat,{{10,DivCommand(DIV_CMD_PS1_SWEEP_R_EXP,0,0x80|SWEEP_FAST)}},total,L,R);
+  verdict("23xx moves R and leaves L flat",tickRms(R,25)<0.9*tickRms(R,9) && fabs(tickRms(L,25)-tickRms(L,9))<0.03*tickRms(L,9));
+  printf("sweep: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
 }
 
 // ---- reverb / noise / pitch modulation arms ----
@@ -1392,8 +1569,9 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"xmedge")==0) return xmEdgeArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
-  if (strcmp(mode,"reverb")==0 || strcmp(mode,"noise")==0 || strcmp(mode,"pmod")==0 || strcmp(mode,"special")==0) {
+  if (strcmp(mode,"reverb")==0 || strcmp(mode,"noise")==0 || strcmp(mode,"pmod")==0 || strcmp(mode,"special")==0 || strcmp(mode,"sweep")==0) {
     DivEngine e;
+    if (strcmp(mode,"sweep")==0) return sweepArm(e,argc>2?argv[2]:NULL);
     if (strcmp(mode,"reverb")==0) return reverbArm(e);
     if (strcmp(mode,"noise")==0) return noiseArm(e);
     if (strcmp(mode,"special")==0) return specialArm(e,argc>2?argv[2]:NULL);

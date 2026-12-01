@@ -82,6 +82,13 @@ static inline bool ps1SpecialStatic(const DivInstrument* ins) {
   return same;
 }
 
+// whether an instrument uses the volume sweep (the exports cannot carry it): a sweep on a side
+// or a Sweep L/R macro (ex2/ex3).
+static inline bool ps1SweepUsed(const DivInstrument* ins) {
+  if (ins->type==DIV_INS_PS1 && (ins->ps1.sweepL || ins->ps1.sweepR)) return true;
+  return ins->std.ex2Macro.len>0 || ins->std.ex3Macro.len>0;
+}
+
 // Sony PlayStation SPU, emulated by the pcsx-redux core (sound/ps1spu).
 // note on/off with samples, per-instrument ADSR, volume, panning, the per-voice
 // reverb/noise/pitch-mod enable bits (Special macro), reverb presets (system flags) and the
@@ -93,6 +100,11 @@ class DivPlatformPS1: public DivDispatch {
     unsigned char panL, panR;
     unsigned short adsr1, adsr2;
     bool reverb, noise, pitchMod, useEnv, specialChanged;
+    // sweep words (0x8000|...) the instrument starts at key-on (0 = side off) and their fixed start levels (0-127)
+    unsigned short keyOnSweep[2];
+    unsigned char sweepStart[2];
+    // sweep words from effects 20xx-23xx and the Sweep macros, written on the next tick (0 = none)
+    unsigned short sweepPending[2];
     Channel(bool linear=true):
       SharedChannel(127,linear),
       sample(-1),
@@ -105,7 +117,11 @@ class DivPlatformPS1: public DivDispatch {
       noise(false),
       pitchMod(false),
       useEnv(true),
-      specialChanged(false) {}
+      specialChanged(false) {
+      keyOnSweep[0]=keyOnSweep[1]=0;
+      sweepStart[0]=sweepStart[1]=0;
+      sweepPending[0]=sweepPending[1]=0;
+    }
   };
   Channel chan[24];
   DivDispatchOscBuffer* oscBuf[24];
