@@ -570,8 +570,8 @@ static int specialArm(DivEngine& e, const char* wavPath) {
   spectrum(L,0,1,fl,ce,pk,sh);
   printf("snare (Special 1x8 then 0): 0-93 ms flatness=%.4f centroid=%.0f Hz peak=%.0f Hz share=%.3f\n",fl,ce,pk,sh);
   bool noiseHead=sh<0.5;
-  spectrum(L,9*tickLen,4,fl,ce,pk,sh);
-  printf("snare: from tick 9, 372 ms: peak=%.0f Hz share=%.3f\n",pk,sh);
+  spectrum(L,9*tickLen,3,fl,ce,pk,sh);
+  printf("snare: from tick 9, 279 ms: peak=%.0f Hz share=%.3f\n",pk,sh);
   bool toneTail=sh>0.9 && fabs(pk-1000)<20;
   renderSeq(e,DivConfig(),{{0,insTone,108}},0x3c,rate/2,L,R);
   spectrum(L,0,1,fl,ce,pk,sh);
