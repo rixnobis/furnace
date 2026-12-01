@@ -92,7 +92,7 @@ static bool samePS1(const DivInstrument& a, const DivInstrument& b) {
   bool ok=true;
 #define CHK(f) if (x.f!=y.f) { printf("  MISMATCH %s: %d != %d\n",#f,(int)x.f,(int)y.f); ok=false; }
   CHK(ar) CHK(arExp) CHK(dr) CHK(sl) CHK(sr) CHK(srDec) CHK(srExp) CHK(rr) CHK(rrExp)
-  CHK(reverb) CHK(noise) CHK(pitchMod)
+  CHK(reverb) CHK(noise) CHK(pitchMod) CHK(useEnv)
 #undef CHK
   if (a.type!=b.type) { printf("  MISMATCH type: %d != %d\n",(int)a.type,(int)b.type); ok=false; }
   if (a.name!=b.name) { printf("  MISMATCH name\n"); ok=false; }
@@ -105,7 +105,7 @@ static int fmtArm() {
   a.name="psx";
   a.ps1.ar=60; a.ps1.arExp=true; a.ps1.dr=9; a.ps1.sl=5;
   a.ps1.sr=77; a.ps1.srDec=true; a.ps1.srExp=true; a.ps1.rr=21; a.ps1.rrExp=true;
-  a.ps1.reverb=true; a.ps1.noise=false; a.ps1.pitchMod=true;
+  a.ps1.reverb=true; a.ps1.noise=false; a.ps1.pitchMod=true; a.ps1.useEnv=false;
   printf("in-memory DIV_INS_PS1=%d ADSR1=%04x ADSR2=%04x\n",(int)DIV_INS_PS1,a.ps1.getADSR1(),a.ps1.getADSR2());
 
   SafeWriter w;
@@ -148,14 +148,25 @@ static int fmtArm() {
   bool caught=!samePS1(a,c);
   printf("negative control: %s\n",caught?"mismatch caught":"FAIL (not caught)");
 
-  // future version: payload v2 with extra trailing bytes must still read v1 fields
+  // a v1 payload never meant envelope off: flags bit 3 is ignored there
+  std::vector<unsigned char> v1(buf,buf+len);
+  v1[psOff+4]=1;
+  DivInstrument e;
+  {
+    SafeReader r(v1.data(),len);
+    e.readInsData(r,DIV_ENGINE_VERSION,NULL);
+  }
+  bool v1OK=e.ps1.useEnv && b.ps1.useEnv==false;
+  printf("v1 payload with bit 3 set reads envelope on: %s\n",v1OK?"OK":"FAIL");
+
+  // future version: payload v3 with extra trailing bytes must still read v2 fields
   std::vector<unsigned char> fut;
   fut.insert(fut.end(),buf,buf+psOff+2);
   unsigned short fl=buf[psOff+2]|(buf[psOff+3]<<8);
   unsigned short nfl=fl+3;
   fut.push_back(nfl&0xff); fut.push_back(nfl>>8);
   fut.insert(fut.end(),buf+psOff+4,buf+psOff+4+fl);
-  fut[psOff+4]=2; // version 2
+  fut[psOff+4]=3; // version 3
   fut.push_back(0xaa); fut.push_back(0xbb); fut.push_back(0xcc);
   fut.insert(fut.end(),buf+psOff+4+fl,buf+len);
   unsigned int blk=fut.size()-8; // INS2 block length field
@@ -166,7 +177,7 @@ static int fmtArm() {
     d.readInsData(r,DIV_ENGINE_VERSION,NULL);
   }
   bool futOK=samePS1(a,d);
-  printf("future ps v2 (+3 unknown bytes): %s\n",futOK?"v1 fields equal, rest skipped":"FAIL");
+  printf("future ps v3 (+3 unknown bytes): %s\n",futOK?"v2 fields equal, rest skipped":"FAIL");
 
   // helper mapping
   bool mapOK=insTypeFromFile(DIV_INS_FILE_PS1)==DIV_INS_PS1 &&
@@ -175,7 +186,7 @@ static int fmtArm() {
     insTypeToFile(insTypeFromFile((unsigned short)DIV_INS_PS1))==(unsigned short)DIV_INS_PS1;
   printf("type helpers (upstream pass-through, foreign %d kept distinct and written back): %s\n",(int)DIV_INS_PS1,mapOK?"OK":"FAIL");
   w.finish();
-  return (typeOK && rtOK && caught && futOK && mapOK)?0:1;
+  return (typeOK && rtOK && caught && v1OK && futOK && mapOK)?0:1;
 }
 
 static double rmsOf(const std::vector<short>& v, size_t from, size_t n) {
@@ -904,7 +915,7 @@ static int xmpArm(const char* songPath) {
   for (unsigned i=0; i<numIns && i<(unsigned)e.song.insLen; i++) {
     DivInstrument* ins=e.song.ins[i];
     if (ins->type!=DIV_INS_PS1) continue;
-    unsigned wantAdsr=ins->ps1.getADSR1()|((unsigned)ins->ps1.getADSR2()<<16);
+    unsigned wantAdsr=ins->ps1.getHwADSR1()|((unsigned)ins->ps1.getHwADSR2()<<16);
     for (int n=0; n<96; n++) {
       unsigned s=x[insOff+i*208+n];
       if (s==0xff) continue;
@@ -1158,6 +1169,96 @@ int main(int argc, char** argv) {
   e.song.ins.push_back(ins);
   e.song.insLen=1;
 
+  if (strcmp(mode,"envoff")==0) {
+    // "Use envelope" off: the level must follow the volume macro alone, and a macro release
+    // must leave the voice keyed on. Controls: the same instrument with the envelope on.
+    const size_t tickLen=rate/60;
+    bool ok=true;
+    // the hold registers, run through the core's envelope: full within a few samples, stays
+    // there for 5 s, then the fastest linear release cuts
+    {
+      DivInstrumentPS1 h; h.useEnv=false;
+      std::vector<unsigned short> lv(rate*5+rate/10);
+      PS1SPUBridge::envelope(h.getHwADSR1(),h.getHwADSR2(),rate*5,lv.data(),lv.size());
+      size_t full=0;
+      while (full<lv.size() && lv[full]<0x7fff) full++;
+      unsigned short mn=0x7fff;
+      for (size_t i=full; i<(size_t)rate*5; i++) mn=MIN(mn,lv[i]);
+      size_t zero=rate*5;
+      while (zero<lv.size() && lv[zero]>0) zero++;
+      printf("hold ADSR %04x %04x: 0x7fff at sample %u, min until key off %04x, 0 at %u samples after key off\n",h.getHwADSR1(),h.getHwADSR2(),(unsigned)full,mn,(unsigned)(zero-rate*5));
+      bool hOK=full<16 && mn>=0x7ff0 && zero-rate*5<8;
+      printf("  %s\n",hOK?"OK":"FAIL");
+      ok=ok&&hOK;
+      DivInstrumentPS1 d;
+      PS1SPUBridge::envelope(d.getHwADSR1(),d.getHwADSR2(),(size_t)-1,lv.data(),rate);
+      printf("  default ADSR %04x %04x for comparison: level at 100 ms %04x\n",d.getHwADSR1(),d.getHwADSR2(),lv[rate/10]);
+    }
+    ins->type=DIV_INS_PS1;
+    // a sustain that falls fast: the macro test only passes if the instrument ignores it
+    ins->ps1.ar=0; ins->ps1.dr=0; ins->ps1.sl=15; ins->ps1.sr=60; ins->ps1.srDec=true; ins->ps1.srExp=true;
+    const int mv[8]={127,112,96,80,64,48,32,16};
+    ins->std.volMacro.len=8;
+    for (int i=0; i<8; i++) ins->std.volMacro.val[i]=mv[i];
+    for (int useEnv=0; useEnv<2; useEnv++) {
+      ins->ps1.useEnv=useEnv;
+      std::vector<short> L, R;
+      {
+        DivPlatformPS1 p;
+        renderNote(e,p,-1,-1,tickLen*8,(size_t)-1,L,R);
+      }
+      double r0=rmsOf(L,tickLen/8,tickLen*3/4);
+      double worst=0;
+      printf("envelope %s, volume macro 127..16: tick RMS ratio vs macro ratio\n",useEnv?"ON (control)":"off");
+      for (int k=0; k<8; k++) {
+        double r=rmsOf(L,k*tickLen+tickLen/8,tickLen*3/4)/r0;
+        double want=(double)mv[k]/mv[0];
+        double err=fabs(r/want-1.0);
+        worst=MAX(worst,err);
+        printf("  tick %d macro %3d: %.4f want %.4f\n",k,mv[k],r,want);
+      }
+      printf("  worst relative error %.4f\n",worst);
+      if (!useEnv) ok=ok&&worst<0.03;
+      else ok=ok&&worst>0.03;
+    }
+    // macro release: values hold at index 3 until released, then fade to 0
+    const int rv[8]={127,127,127,127,64,32,16,0};
+    for (int i=0; i<8; i++) ins->std.volMacro.val[i]=rv[i];
+    ins->std.volMacro.rel=3;
+    ins->ps1.sr=0; ins->ps1.srDec=false; ins->ps1.srExp=false;
+    for (int useEnv=0; useEnv<2; useEnv++) {
+      ins->ps1.useEnv=useEnv;
+      DivPlatformPS1 p;
+      std::vector<short> L(tickLen*16,0), R(tickLen*16,0);
+      p.init(&e,24,rate,DivConfig());
+      p.renderSamples(0);
+      p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,0));
+      p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+      for (int k=0; k<16; k++) {
+        if (k==8) p.dispatch(DivCommand(DIV_CMD_NOTE_OFF_ENV,0));
+        p.tick(true);
+        short* bufs[2]={&L[k*tickLen],&R[k*tickLen]};
+        p.acquire(bufs,tickLen);
+      }
+      p.quit();
+      printf("envelope %s, macro release at tick 8, tick RMS:",useEnv?"ON (control)":"off");
+      double rr[16];
+      for (int k=0; k<16; k++) { rr[k]=rmsOf(L,k*tickLen+tickLen/8,tickLen*3/4); printf(" %.0f",rr[k]); }
+      printf("\n");
+      // off: ticks 9..11 carry the macro's 64/32/16 (ratios to the held 127), tick 13 on is 0
+      if (!useEnv) {
+        bool rOK=fabs(rr[9]/rr[7]-64.0/127)<0.03 && fabs(rr[10]/rr[7]-32.0/127)<0.03 && fabs(rr[11]/rr[7]-16.0/127)<0.03 && rr[13]<1;
+        printf("  release follows the macro: %s\n",rOK?"OK":"FAIL");
+        ok=ok&&rOK;
+      } else {
+        bool cOK=rr[10]<1;
+        printf("  control keys off (silent by tick 10): %s\n",cOK?"yes":"NO");
+        ok=ok&&cOK;
+      }
+    }
+    printf("envoff: %s\n",ok?"PASS":"FAIL");
+    return ok?0:1;
+  }
   if (strcmp(mode,"adsr")==0) {
     const size_t win=rate/20; // 50 ms
     std::vector<short> L, R;

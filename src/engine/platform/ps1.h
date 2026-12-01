@@ -36,7 +36,7 @@ class DivPlatformPS1: public DivDispatch {
     bool volumeChanged;
     unsigned char panL, panR;
     unsigned short adsr1, adsr2;
-    bool reverb, noise, pitchMod;
+    bool reverb, noise, pitchMod, useEnv;
     Channel(bool linear=true):
       SharedChannel(127,linear),
       sample(-1),
@@ -47,7 +47,8 @@ class DivPlatformPS1: public DivDispatch {
       adsr2(0x0008),
       reverb(false),
       noise(false),
-      pitchMod(false) {}
+      pitchMod(false),
+      useEnv(true) {}
   };
   Channel chan[24];
   DivDispatchOscBuffer* oscBuf[24];

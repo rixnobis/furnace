@@ -358,7 +358,7 @@ void DivExportXMP::run() {
       if (ins->ps1.reverb) flags|=8;
       if (ins->ps1.noise) flags|=16;
       if (ins->ps1.pitchMod) flags|=32;
-      adsr=ins->ps1.getADSR1()|((unsigned int)ins->ps1.getADSR2()<<16);
+      adsr=ins->ps1.getHwADSR1()|((unsigned int)ins->ps1.getHwADSR2()<<16);
     }
     w->writeI((int)smpOffset[sr.smp]);
     w->writeI((int)spuLen);

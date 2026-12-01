@@ -398,8 +398,9 @@ int DivPlatformPS1::dispatch(DivCommand c) {
       // the envelope comes from a PS1 instrument; any other type (e.g. Amiga) gets the defaults.
       DivInstrumentPS1 env;
       if (ins->type==DIV_INS_PS1) env=ins->ps1;
-      chan[c.chan].adsr1=env.getADSR1();
-      chan[c.chan].adsr2=env.getADSR2();
+      chan[c.chan].adsr1=env.getHwADSR1();
+      chan[c.chan].adsr2=env.getHwADSR2();
+      chan[c.chan].useEnv=env.useEnv;
       chan[c.chan].reverb=env.reverb;
       chan[c.chan].noise=env.noise;
       chan[c.chan].pitchMod=env.pitchMod;
@@ -429,7 +430,9 @@ int DivPlatformPS1::dispatch(DivCommand c) {
     case DIV_CMD_NOTE_OFF_ENV:
     case DIV_CMD_ENV_RELEASE:
       chan[c.chan].active=false;
-      chan[c.chan].keyOff=true;
+      // envelope off: a macro release leaves the voice keyed on and lets the volume macro fade
+      // it; only a hard note off keys it off
+      if (c.cmd==DIV_CMD_NOTE_OFF || chan[c.chan].useEnv) chan[c.chan].keyOff=true;
       if (c.cmd==DIV_CMD_NOTE_OFF) {
         chan[c.chan].macroInit(NULL);
       } else {
