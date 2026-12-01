@@ -504,8 +504,10 @@ int DivPlatformPS1::dispatch(DivCommand c) {
         chan[c.chan].ins=c.value;
       }
       break;
-    case DIV_CMD_VOLUME:
-      if (chan[c.chan].vol!=c.value) {
+    case DIV_CMD_VOLUME: {
+      // a volume write ends a running sweep even when the level is unchanged
+      bool sweeping=(regPool[(c.chan<<3)+(PS1_VOL_L>>1)]|regPool[(c.chan<<3)+(PS1_VOL_R>>1)])&0x8000;
+      if (chan[c.chan].vol!=c.value || sweeping) {
         chan[c.chan].vol=c.value;
         if (!chan[c.chan].std.vol.has) {
           chan[c.chan].outVol=c.value;
@@ -513,6 +515,7 @@ int DivPlatformPS1::dispatch(DivCommand c) {
         }
       }
       break;
+    }
     case DIV_CMD_GET_VOLUME:
       if (chan[c.chan].std.vol.has) {
         return chan[c.chan].vol;

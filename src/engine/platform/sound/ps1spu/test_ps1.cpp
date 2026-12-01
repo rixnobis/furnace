@@ -484,6 +484,10 @@ static int sweepArm(DivEngine& e, const char* wavPath) {
   verdict("volume column write at tick 20 stops the sweep (L flat again, back up to 100/127)",stopped && tickRms(L,22)>tickRms(L,19));
   verdict("effect leaves R alone until the volume write",fabs(tickRms(R,17)-tickRms(R,9))<0.03*tickRms(R,9));
 
+  // a volume write equal to the current volume (127) still ends the sweep
+  render(insFlat,{{10,DivCommand(DIV_CMD_PS1_SWEEP_L,0,0x80|SWEEP_FAST)},{20,DivCommand(DIV_CMD_VOLUME,0,127)}},total,L,R);
+  verdict("volume write of the unchanged level at tick 20 stops the sweep (L back to full)",fabs(tickRms(L,22)-tickRms(fL,22))<0.03*tickRms(fL,22) && fabs(tickRms(L,28)-tickRms(L,22))<0.03*tickRms(L,22));
+
   // the right side, exponential, 22xx/23xx: moves R, not L
   render(insFlat,{{10,DivCommand(DIV_CMD_PS1_SWEEP_R_EXP,0,0x80|SWEEP_FAST)}},total,L,R);
   verdict("23xx moves R and leaves L flat",tickRms(R,25)<0.9*tickRms(R,9) && fabs(tickRms(L,25)-tickRms(L,9))<0.03*tickRms(L,9));
