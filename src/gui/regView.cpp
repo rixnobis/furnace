@@ -63,20 +63,22 @@ void FurnaceGUI::drawRegView() {
       } else {
         ImGui::PushFont(patFont);
         int rows=MAX(1,regViewColumns/MAX(1,(1<<(bsr(depth)-4))));
+        // labels are byte offsets, like "Bytes per column"
+        int addrScale=MAX(1,depth/8);
         if (ImGui::BeginTable("Memory",1+rows)) {
-          float widthOne=MAX(ImGui::CalcTextSize(fmt::sprintf("%X",size-1).c_str()).x,ImGui::CalcTextSize("00").x);
+          float widthOne=MAX(ImGui::CalcTextSize(fmt::sprintf("%X",size*addrScale-1).c_str()).x,ImGui::CalcTextSize("00").x);
           ImGui::TableSetupColumn("addr",ImGuiTableColumnFlags_WidthFixed,widthOne);
 
           ImGui::TableNextRow();
           ImGui::TableNextColumn();
           for (int i=0; i<rows; i++) {
             ImGui::TableNextColumn();
-            ImGui::TextColored(uiColors[GUI_COLOR_PATTERN_ROW_INDEX]," %X",i);
+            ImGui::TextColored(uiColors[GUI_COLOR_PATTERN_ROW_INDEX]," %X",i*addrScale);
           }
           for (int i=0; i<size; i+=rows) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            ImGui::TextColored(uiColors[GUI_COLOR_PATTERN_ROW_INDEX],"%.2X",i);
+            ImGui::TextColored(uiColors[GUI_COLOR_PATTERN_ROW_INDEX],"%.2X",i*addrScale);
             for (int j=0; j<rows; j++) {
               ImGui::TableNextColumn();
               if (i+j>=size) continue;
