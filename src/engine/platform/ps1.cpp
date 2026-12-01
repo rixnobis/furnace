@@ -591,6 +591,14 @@ void DivPlatformPS1::notifyInsChange(int ins) {
   }
 }
 
+// SPU pitch modulation: voice N is modulated by voice N-1's output. voice 0 has no
+// modulator (PMON bit 0 is never set, see writeMask above).
+void DivPlatformPS1::getPaired(int ch, std::vector<DivChannelPair>& ret) {
+  if (ch>0 && ch<24 && chan[ch].pitchMod) {
+    ret.push_back(DivChannelPair(_("mod"),ch-1));
+  }
+}
+
 void DivPlatformPS1::notifyInsDeletion(void* ins) {
   for (int i=0; i<24; i++) {
     chan[i].std.notifyInsDeletion((DivInstrument*)ins);

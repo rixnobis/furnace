@@ -150,6 +150,7 @@ class DivPlatformPS1: public DivDispatch {
     void acquire(short** buf, size_t len);
     int dispatch(DivCommand c);
     SharedChannel* getChanState(int chan);
+    void getPaired(int ch, std::vector<DivChannelPair>& ret);
     DivMacroInt* getChanMacroInt(int ch);
     DivDispatchOscBuffer* getOscBuffer(int chan);
     unsigned char* getRegisterPool();
