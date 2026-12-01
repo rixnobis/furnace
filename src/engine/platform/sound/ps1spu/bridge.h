@@ -26,6 +26,9 @@ class PS1SPUBridge {
     // its low 12 bits. takes effect at the current output sample.
     void writeReg(unsigned int reg, unsigned short val);
     unsigned short readReg(unsigned int reg);
+    // ADSR phase of voice ch read off the core (0 attack, 1 decay, 2 sustain, 3 release), or -1
+    // when the voice is not playing.
+    int voicePhase(int ch);
     // copy len bytes into sound RAM at addr, through the transfer address/DMA path.
     // addr must be a multiple of 8, len a multiple of 2.
     void writeRAM(unsigned int addr, const unsigned char* data, size_t len);

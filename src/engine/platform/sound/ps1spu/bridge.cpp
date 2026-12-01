@@ -25,6 +25,19 @@ constexpr uint64_t kCyclesPerSample = PCSX::Emulator::m_psxClockSpeed / 44100;
 // Interleaved scratch for one render step.
 constexpr size_t kMaxRenderChunk = 4096;
 
+// impl::s_chan (the voice array) is private to the core. Its member pointer is taken through an
+// explicit template instantiation, which is exempt from access checks. A change of the member's
+// type upstream fails to compile here.
+template <typename Tag, typename Tag::type M>
+struct Expose {
+    friend typename Tag::type member(Tag) { return M; }
+};
+struct VoiceArray {
+    using type = PCSX::SPU::SPUCHAN (impl::*)[impl::MAXCHAN + 1];
+    friend type member(VoiceArray);
+};
+template struct Expose<VoiceArray, &impl::s_chan>;
+
 }  // namespace
 
 struct PS1SPUBridge::Impl {
@@ -83,6 +96,15 @@ void PS1SPUBridge::reset() {
     p->close();
     p->spu->init();
     p->open();
+}
+
+int PS1SPUBridge::voicePhase(int ch) {
+    if (ch < 0 || ch >= (int)impl::MAXCHAN) return -1;
+    Impl::Use use(p);
+    const PCSX::SPU::SPUCHAN& v = (p->spu->*member(VoiceArray{}))[ch];
+    if (!v.data.get<PCSX::SPU::Chan::On>().value) return -1;
+    const int state = v.adsr.ex().get<PCSX::SPU::exState>().value;
+    return (state >= 0 && state <= 3) ? state : -1;
 }
 
 void PS1SPUBridge::writeReg(unsigned int reg, unsigned short val) {

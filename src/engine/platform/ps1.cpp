@@ -19,6 +19,7 @@
 
 #include "ps1.h"
 #include "../engine.h"
+#include "furIcons.h"
 #include <math.h>
 
 // the SPU pitch register is a 4.12 step at 44.1 kHz: 0x1000 plays a sample at 44100 Hz.
@@ -640,6 +641,87 @@ void DivPlatformPS1::notifyInsChange(int ins) {
 
 // SPU pitch modulation: voice N is modulated by voice N-1's output. voice 0 has no
 // modulator (PMON bit 0 is never set, see writeMask above).
+// slot 0: ADSR phase (or direct for an instrument without envelope), 1: volume sweep shape,
+// 2: noise, 3: reverb/pitch mod. an unused slot is an empty string of type 0, which the
+// pattern view draws as nothing and still keeps the slot's place.
+DivChannelModeHints DivPlatformPS1::getModeHints(int ch) {
+  DivChannelModeHints ret;
+  ret.count=4;
+  for (int i=0; i<4; i++) {
+    ret.hint[i]="";
+    ret.type[i]=0;
+  }
+  if (ch<0 || ch>=24) return ret;
+
+  ret.hint[0]="-";
+  const int phase=spu->voicePhase(ch);
+  if (phase>=0) {
+    if (!chan[ch].useEnv) {
+      ret.hint[0]=ICON_FUR_VOL_DIRECT;
+      ret.type[0]=20;
+    } else {
+      switch (phase) {
+        case 0:
+          ret.hint[0]=ICON_FUR_ADSR_A;
+          ret.type[0]=12;
+          break;
+        case 1:
+          ret.hint[0]=ICON_FUR_ADSR_D;
+          ret.type[0]=13;
+          break;
+        case 2:
+          ret.hint[0]=ICON_FUR_ADSR_S;
+          ret.type[0]=14;
+          break;
+        default:
+          ret.hint[0]=ICON_FUR_ADSR_R;
+          ret.type[0]=15;
+          break;
+      }
+    }
+  }
+
+  // bit 15 of a volume register selects sweep mode, bit 14 exponential, bit 13 decrease
+  unsigned short sw=0;
+  if (regPool[ch*8+(PS1_VOL_L>>1)]&0x8000) {
+    sw=regPool[ch*8+(PS1_VOL_L>>1)];
+  } else if (regPool[ch*8+(PS1_VOL_R>>1)]&0x8000) {
+    sw=regPool[ch*8+(PS1_VOL_R>>1)];
+  }
+  if (sw&0x8000) {
+    switch ((sw>>13)&3) {
+      case 0:
+        ret.hint[1]=ICON_FUR_INC_LINEAR;
+        ret.type[1]=18;
+        break;
+      case 1:
+        ret.hint[1]=ICON_FUR_DEC_LINEAR;
+        ret.type[1]=16;
+        break;
+      case 2:
+        ret.hint[1]=ICON_FUR_INC_BENT;
+        ret.type[1]=19;
+        break;
+      default:
+        ret.hint[1]=ICON_FUR_DEC_EXP;
+        ret.type[1]=17;
+        break;
+    }
+  }
+
+  // types 4 and 5 are the chip-specific (primary/secondary) colours
+  if (chan[ch].noise) {
+    ret.hint[2]="N";
+    ret.type[2]=4;
+  }
+  const bool pm=chan[ch].pitchMod && ch>0;
+  if (chan[ch].reverb || pm) {
+    ret.hint[3]=(chan[ch].reverb && pm)?"RM":(pm?"M":"R");
+    ret.type[3]=5;
+  }
+  return ret;
+}
+
 void DivPlatformPS1::getPaired(int ch, std::vector<DivChannelPair>& ret) {
   if (ch>0 && ch<24 && chan[ch].pitchMod) {
     ret.push_back(DivChannelPair(_("mod"),ch-1));
