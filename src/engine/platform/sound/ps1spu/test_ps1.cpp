@@ -667,8 +667,13 @@ static int specialArm(DivEngine& e, const char* wavPath) {
       p.tick(true);
       p.acquire(bufs,tickLen);
       int n=maskBit(p,0xd94,3), rv=maskBit(p,0xd98,3), pm=maskBit(p,0xd90,3), pm0=maskBit(p,0xd90,0);
-      bool okt=n==want[t][0] && rv==want[t][1] && pm==want[t][2] && pm0==0;
-      printf("Special tick %d: voice 3 NON=%d EON=%d PMON=%d, voice 0 PMON=%d: %s\n",t+1,n,rv,pm,pm0,okt?"OK":"FAIL");
+      // the pattern view's "mod" bracket (getPaired) follows PMON: voice 3 -> 2, never voice 0
+      std::vector<DivChannelPair> pr3, pr0;
+      p.getPaired(3,pr3);
+      p.getPaired(0,pr0);
+      int pair3=pr3.empty()?-1:pr3[0].pairs[0];
+      bool okt=n==want[t][0] && rv==want[t][1] && pm==want[t][2] && pm0==0 && pair3==(want[t][2]?2:-1) && pr0.empty();
+      printf("Special tick %d: voice 3 NON=%d EON=%d PMON=%d pair=%d, voice 0 PMON=%d pairs=%d: %s\n",t+1,n,rv,pm,pair3,pm0,(int)pr0.size(),okt?"OK":"FAIL");
       if (!okt) ok=false;
     }
     p.quit();
