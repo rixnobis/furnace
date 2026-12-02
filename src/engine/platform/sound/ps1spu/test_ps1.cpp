@@ -1730,6 +1730,36 @@ static int xmEdgeArm(const char* songPath) {
   int l2=row0Level(a2);
   check("xmp second A keeps B's (126,126)",l2==-1 || l2==(126|(126<<8)));
   check("xmp key without a sample is 0xff",y[insOff+insU*208+0]==0xff && y[insOff+insU*208+95]!=0xff);
+  // custom clock: the SPU dump refuses it, and the XM release fadeout follows the output rate
+  {
+    auto ins0Fade=[&]()->int {
+      std::vector<unsigned char> z;
+      if (runExport(e,DIV_ROM_XM_PS1,z,"out.xm")==NULL) return -1;
+      auto z16=[&](size_t q)->unsigned { return q+2<=z.size()?(z[q]|(z[q+1]<<8)):0; };
+      auto z32=[&](size_t q)->unsigned { return z16(q)|(z16(q+2)<<16); };
+      size_t q=60+z32(60);
+      for (unsigned p=0; p<z16(70) && q+9<=z.size(); p++) q+=z32(q)+z16(q+7);
+      if (q+241>z.size() || z16(q+27)==0) return -1;
+      return (int)z16(q+239);
+    };
+    // a slow linear release on instrument 0, so the fadeout lands inside 2..4095
+    DivInstrumentPS1 keep=e.song.ins[0]->ps1;
+    e.song.ins[0]->ps1.useEnv=true;
+    e.song.ins[0]->ps1.setADSR2((e.song.ins[0]->ps1.getADSR2()&~0x3f)|16);
+    std::vector<unsigned char> d;
+    bool stockDump=runExport(e,DIV_ROM_SPUDUMP,d,"out.spd")!=NULL;
+    int fStock=ins0Fade();
+    e.song.systemFlags[0].set("customClock",16934400);
+    e.updateSysFlags(0,false,false);
+    bool halfDump=runExport(e,DIV_ROM_SPUDUMP,d,"out.spd")!=NULL;
+    int fHalf=ins0Fade();
+    e.song.systemFlags[0].remove("customClock");
+    e.updateSysFlags(0,false,false);
+    e.song.ins[0]->ps1=keep;
+    printf("custom clock 16934400: SPU dump %s (stock %s), XM fadeout of instrument 0 %d (stock %d)\n",halfDump?"exported":"refused",stockDump?"exported":"refused",fHalf,fStock);
+    check("SPU dump exports at the stock clock and refuses a custom one",stockDump && !halfDump);
+    check("XM fadeout at half the output rate is half the stock one",fStock>2 && fStock<4095 && abs(fHalf*2-fStock)<=1);
+  }
   printf("%s edge cases: %s\n",songPath,fails?"FAIL":"ALL OK");
   fflush(stdout);
   _exit(fails?1:0);
@@ -1907,6 +1937,42 @@ int main(int argc, char** argv) {
       }
     }
     printf("envoff: %s\n",ok?"PASS":"FAIL");
+    return ok?0:1;
+  }
+  if (strcmp(mode,"clock")==0) {
+    // custom clock: the output rate follows it and a note stays in tune at that rate.
+    // control: the default clock.
+    bool ok=true;
+    // system clocks: stock, +8.8% (48 kHz out), half (22.05 kHz out)
+    const int clocks[3]={0,36864000,16934400};
+    for (int c=0; c<3; c++) {
+      DivConfig f;
+      if (clocks[c]) f.set("customClock",clocks[c]);
+      DivPlatformPS1 p;
+      p.init(&e,24,rate,f);
+      p.renderSamples(0);
+      std::vector<short> L(p.rate,0), R(p.rate,0);
+      p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,0));
+      p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+      const size_t tickLen=p.rate/60;
+      for (size_t pos=0; pos<L.size(); pos+=tickLen) {
+        p.tick(true);
+        size_t n=std::min(tickLen,L.size()-pos);
+        short* bufs[2]={&L[pos],&R[pos]};
+        p.acquire(bufs,n);
+      }
+      int out=p.rate;
+      p.quit();
+      // rising zero crossings over the last 0.9 s
+      int cross=0;
+      for (size_t i=L.size()/10+1; i<L.size(); i++) if (L[i-1]<0 && L[i]>=0) cross++;
+      double hz=cross/0.9;
+      bool want=out==(clocks[c]?clocks[c]/768:44100);
+      bool tune=fabs(hz-1000.0)<3.0;
+      printf("customClock %8d: output rate %d (%s), tone %.1f Hz (%s)\n",clocks[c],out,want?"OK":"FAIL",hz,tune?"in tune":"FAIL");
+      ok=ok&&want&&tune;
+    }
+    printf("clock: %s\n",ok?"PASS":"FAIL");
     return ok?0:1;
   }
   if (strcmp(mode,"adsr")==0) {

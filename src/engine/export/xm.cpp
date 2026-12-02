@@ -335,7 +335,15 @@ void DivExportXM::run() {
 
   // instruments
   std::vector<int> sampleUses(e->song.sampleLen,0);
-  double tickSamples=44100.0/sub->hz;
+  // the SPU's output rate: 44100 Hz on a stock clock, clock/768 with a custom one
+  double spuRate=44100.0;
+  for (int i=0; i<e->song.systemLen; i++) {
+    if (e->song.system[i]==DIV_SYSTEM_PS1) {
+      spuRate=e->getDispatch(i)->rate;
+      break;
+    }
+  }
+  double tickSamples=spuRate/sub->hz;
   for (int i=0; i<insCount; i++) {
     if (mustAbort) {
       logAppend("aborted");

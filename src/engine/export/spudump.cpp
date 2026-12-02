@@ -238,6 +238,14 @@ void DivExportSPUDump::run() {
     return;
   }
   DivPlatformPS1* ps1=(DivPlatformPS1*)e->getDispatch(sys);
+  // the dump replays register writes on a stock console: pitch, envelope and reverb values
+  // made for another clock would play at the wrong speed there
+  if (ps1->rate!=(int)PS1SPUBridge::RATE) {
+    logAppendf("ERROR: custom clock (SPU output %d Hz); a SPU dump plays on a stock %d Hz SPU. Set the system clock back to stock to export",ps1->rate,(int)PS1SPUBridge::RATE);
+    failed=true;
+    running=false;
+    return;
+  }
 
   std::vector<SPDPattern> pats;
   // the loop-back pass, captured as the engine plays it: the platform skips writes whose value
