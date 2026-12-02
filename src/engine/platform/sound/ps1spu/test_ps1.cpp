@@ -1,7 +1,7 @@
 // Ours. Headless positive/negative control for DivPlatformPS1.
 // Instantiates the platform directly with a bare DivEngine (never init()ed) as parent,
 // holding one 44100 Hz 1 kHz sine sample and one Amiga-type instrument.
-// usage: ps1spu_test <on|off|two|time|fmt|adsr|pan|reverb|noise|pmod|special|sweep|rvbregs|spu|upload> <out.wav>
+// usage: ps1spu_test <on|off|two|time|fmt|adsr|pan|reverb|noise|pmod|special|sweep|hints|rvbregs|spu|upload> <out.wav>
 //   on/off: one instance, note on / no note, 0.5 s
 //   two:    instances A (note on) and B (no note) rendered alternately, tick by tick, 0.5 s
 //   time:   one instance, note on, 10 s, prints the wall time of the render loop
@@ -28,6 +28,7 @@
 #include <vector>
 #include "../../../engine.h"
 #include "../../ps1.h"
+#include "furIcons.h"
 
 // normally defined in main.cpp, which this harness replaces.
 void reportError(String what) {
@@ -946,6 +947,187 @@ static int specialArm(DivEngine& e, const char* wavPath) {
   return ok?0:1;
 }
 
+// ---- channel mode hints arm ----
+
+static const char* hintName(const char* h) {
+  if (h==NULL) return "(null)";
+  if (!strcmp(h,ICON_FUR_ADSR_A)) return "A";
+  if (!strcmp(h,ICON_FUR_ADSR_D)) return "D";
+  if (!strcmp(h,ICON_FUR_ADSR_S)) return "S";
+  if (!strcmp(h,ICON_FUR_ADSR_R)) return "R(adsr)";
+  if (!strcmp(h,ICON_FUR_VOL_DIRECT)) return "DIRECT";
+  if (!strcmp(h,ICON_FUR_DEC_LINEAR)) return "DEC_LINEAR";
+  if (!strcmp(h,ICON_FUR_DEC_EXP)) return "DEC_EXP";
+  if (!strcmp(h,ICON_FUR_INC_LINEAR)) return "INC_LINEAR";
+  if (!strcmp(h,ICON_FUR_INC_BENT)) return "INC_BENT";
+  if (!h[0]) return "\"\"";
+  return h;
+}
+
+static int hintsArm(DivEngine& e) {
+  const int rate=44100;
+  const size_t tickLen=rate/60;
+  bool ok=true;
+  auto check=[&](const char* what, bool pass) {
+    printf("  %s: %s\n",what,pass?"OK":"FAIL");
+    if (!pass) ok=false;
+  };
+  short bl[tickLen], br[tickLen];
+  short* bufs[2]={bl,br};
+  auto step=[&](DivPlatformPS1& p) { p.tick(true); p.acquire(bufs,tickLen); };
+  auto is=[](const DivChannelModeHints& h, int slot, const char* want, int type) {
+    return h.hint[slot]!=NULL && !strcmp(h.hint[slot],want) && h.type[slot]==type;
+  };
+
+  // a looping tone so the voice runs until it is keyed off
+  DivSample* s=newSample(rate,rate);
+  for (int i=0; i<rate; i++) s->data16[i]=(short)round(16000.0*sin(2.0*M_PI*1000.0*i/rate));
+  s->loop=true; s->loopStart=0; s->loopEnd=rate; s->loopMode=DIV_SAMPLE_LOOP_FORWARD;
+  int ss=addSample(e,s);
+
+  // (1) ADSR phase: slow attack, short decay to a mid sustain level, medium release
+  int insEnv=addPS1Ins(e,ss,false,false,false);
+  e.song.ins[insEnv]->ps1.ar=0x30;
+  e.song.ins[insEnv]->ps1.dr=11;
+  e.song.ins[insEnv]->ps1.sl=4;
+  e.song.ins[insEnv]->ps1.rr=14;
+  {
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    DivChannelModeHints h=p.getModeHints(0);
+    check("count is 4",h.count==4);
+    check("voice never keyed shows - (type 0)",is(h,0,"-",0));
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,insEnv));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+    int phases[400];
+    bool firstOK=false;
+    int nA=0, nD=0, nS=0, firstD=-1, firstS=-1;
+    printf("  per-tick hint[0]:");
+    const int T=240;
+    for (int t=0; t<T; t++) {
+      step(p);
+      h=p.getModeHints(0);
+      const char* n=hintName(h.hint[0]);
+      if (t==0) firstOK=is(h,0,ICON_FUR_ADSR_A,12);
+      printf(" %s",n);
+      phases[t]=!strcmp(n,"A")?0:!strcmp(n,"D")?1:!strcmp(n,"S")?2:3;
+      if (phases[t]==0) nA++;
+      if (phases[t]==1) { nD++; if (firstD<0) firstD=t; }
+      if (phases[t]==2) { nS++; if (firstS<0) firstS=t; }
+    }
+    printf("\n");
+    check("hint[0] is ICON_FUR_ADSR_A type 12 on the first tick",firstOK && phases[0]==0);
+    printf("  attack ticks %d, decay ticks %d, sustain ticks %d\n",nA,nD,nS);
+    check("attack lasts several ticks",nA>=3);
+    check("then decay, then sustain, in order",nD>0 && nS>0 && firstD>=nA && firstS>firstD);
+    h=p.getModeHints(0);
+    check("sustain is ICON_FUR_ADSR_S type 14",is(h,0,ICON_FUR_ADSR_S,14));
+    check("other slots empty with type 0",is(h,1,"",0) && is(h,2,"",0) && is(h,3,"",0));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_OFF,0));
+    step(p);
+    h=p.getModeHints(0);
+    check("release after note off is ICON_FUR_ADSR_R type 15",is(h,0,ICON_FUR_ADSR_R,15));
+    int relTicks=0;
+    printf("  release:");
+    while (relTicks<1500) {
+      h=p.getModeHints(0);
+      if (!is(h,0,ICON_FUR_ADSR_R,15)) break;
+      step(p);
+      relTicks++;
+    }
+    printf(" %d ticks\n",relTicks);
+    h=p.getModeHints(0);
+    check("after the release finished: - type 0",is(h,0,"-",0) && relTicks>1 && relTicks<1500);
+    check("voice 1 never keyed still shows -",is(p.getModeHints(1),0,"-",0));
+    p.quit();
+  }
+
+  // (2) envelope off
+  int insDirect=addPS1Ins(e,ss,false,false,false);
+  e.song.ins[insDirect]->ps1.useEnv=false;
+  {
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,insDirect));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+    for (int t=0; t<5; t++) step(p);
+    DivChannelModeHints h=p.getModeHints(0);
+    check("envelope off, playing: ICON_FUR_VOL_DIRECT type 20",is(h,0,ICON_FUR_VOL_DIRECT,20));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_OFF,0));
+    for (int t=0; t<30; t++) step(p);
+    h=p.getModeHints(0);
+    check("envelope off, after note off and release: -",is(h,0,"-",0));
+    p.quit();
+  }
+
+  // (3) volume sweep
+  int insSweep=addPS1Ins(e,ss,false,false,false);
+  e.song.ins[insSweep]->ps1.sweepL=true;
+  e.song.ins[insSweep]->ps1.sweepRateL=SWEEP_FAST;
+  {
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,insSweep));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+    for (int t=0; t<4; t++) step(p);
+    DivChannelModeHints h=p.getModeHints(0);
+    check("sweep L linear increase: hint[1] ICON_FUR_INC_LINEAR type 18",is(h,1,ICON_FUR_INC_LINEAR,18));
+    check("voice 1 without sweep: hint[1] empty",is(p.getModeHints(1),1,"",0));
+    p.dispatch(DivCommand(DIV_CMD_VOLUME,0,100));
+    for (int t=0; t<3; t++) step(p);
+    h=p.getModeHints(0);
+    check("after a plain volume write the sweep hint is gone",is(h,1,"",0));
+    p.dispatch(DivCommand(DIV_CMD_PS1_SWEEP_L_EXP,0,0x80|SWEEP_FAST));
+    for (int t=0; t<3; t++) step(p);
+    h=p.getModeHints(0);
+    check("effect exponential decrease: ICON_FUR_DEC_EXP type 17",is(h,1,ICON_FUR_DEC_EXP,17));
+    p.dispatch(DivCommand(DIV_CMD_VOLUME,0,90));
+    for (int t=0; t<3; t++) step(p);
+    check("plain volume write clears it again",is(p.getModeHints(0),1,"",0));
+    // right side only: shown when the left does not sweep
+    p.dispatch(DivCommand(DIV_CMD_PS1_SWEEP_R,0,SWEEP_FAST));
+    for (int t=0; t<3; t++) step(p);
+    check("sweep R linear increase alone: INC_LINEAR",is(p.getModeHints(0),1,ICON_FUR_INC_LINEAR,18));
+    p.dispatch(DivCommand(DIV_CMD_PS1_SWEEP_L,0,0x80|SWEEP_FAST));
+    for (int t=0; t<3; t++) step(p);
+    check("both sweeping: the left side's shape (DEC_LINEAR)",is(p.getModeHints(0),1,ICON_FUR_DEC_LINEAR,16));
+    p.quit();
+  }
+
+  // (4) Special macro: noise 1, reverb 2, pitch mod 4, both 6, none 0; voice 3 and voice 0
+  int insSp=addPS1Ins(e,ss,false,false,false);
+  setMacro(e.song.ins[insSp]->std.ex1Macro,{PS1_SPECIAL_NOISE,PS1_SPECIAL_REVERB,PS1_SPECIAL_PMOD,PS1_SPECIAL_REVERB|PS1_SPECIAL_PMOD,PS1_SPECIAL_NOISE|PS1_SPECIAL_REVERB|PS1_SPECIAL_PMOD,0});
+  {
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,3,insSp));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,108));
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,insSp));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+    const char* want2[6]={"N","","","","N",""};
+    const char* want3[6]={"","R","M","RM","RM",""};
+    const char* want3v0[6]={"","R","","R","R",""};
+    for (int t=0; t<6; t++) {
+      step(p);
+      DivChannelModeHints h=p.getModeHints(3), h0=p.getModeHints(0);
+      bool o=!strcmp(h.hint[2],want2[t]) && !strcmp(h.hint[3],want3[t]) && h.type[2]==(want2[t][0]?4:0) && h.type[3]==(want3[t][0]?5:0)
+        && !strcmp(h0.hint[3],want3v0[t]) && !strcmp(h0.hint[2],want2[t]);
+      printf("  Special tick %d: voice 3 hint[2]=%s hint[3]=%s, voice 0 hint[3]=%s",t+1,hintName(h.hint[2]),hintName(h.hint[3]),hintName(h0.hint[3]));
+      printf(" (want %s %s, voice 0 %s): %s\n",want2[t][0]?want2[t]:"\"\"",want3[t][0]?want3[t]:"\"\"",want3v0[t][0]?want3v0[t]:"\"\"",o?"OK":"FAIL");
+      if (!o) ok=false;
+    }
+    p.quit();
+  }
+  printf("hints: %s\n",ok?"PASS":"FAIL");
+  fflush(stdout);
+  // like the other arms: an init()ed engine's quit() can hang without audio/MIDI devices.
+  _exit(ok?0:1);
+}
+
 // ---- reverb register flags arm ----
 
 static void setRegs(DivConfig& f, const unsigned short* regs) {
@@ -1606,8 +1788,9 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"xmedge")==0) return xmEdgeArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
-  if (strcmp(mode,"reverb")==0 || strcmp(mode,"noise")==0 || strcmp(mode,"pmod")==0 || strcmp(mode,"special")==0 || strcmp(mode,"sweep")==0) {
+  if (strcmp(mode,"reverb")==0 || strcmp(mode,"noise")==0 || strcmp(mode,"pmod")==0 || strcmp(mode,"special")==0 || strcmp(mode,"sweep")==0 || strcmp(mode,"hints")==0) {
     DivEngine e;
+    if (strcmp(mode,"hints")==0) return hintsArm(e);
     if (strcmp(mode,"sweep")==0) return sweepArm(e,argc>2?argv[2]:NULL);
     if (strcmp(mode,"reverb")==0) return reverbArm(e);
     if (strcmp(mode,"noise")==0) return noiseArm(e);
