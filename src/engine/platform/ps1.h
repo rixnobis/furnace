@@ -37,12 +37,12 @@ static inline int ps1SpecialAny(const DivInstrument* ins) {
 }
 static inline int ps1SpecialFirst(const DivInstrument* ins) {
   const DivInstrumentMacro& m=ins->std.ex1Macro;
-  return (m.len>0 && m.delay==0)?(m.val[0]&7):0;
+  // the first value plays on the note's first tick; a macro delay only holds it longer
+  return (m.len>0)?(m.val[0]&7):0;
 }
 static inline bool ps1SpecialStatic(const DivInstrument* ins) {
   const DivInstrumentMacro& m=ins->std.ex1Macro;
   if (m.len==0) return true;
-  if (m.delay>0 && (m.val[0]&7)) return false;
   for (int i=1; i<m.len; i++) {
     if ((m.val[i]&7)!=(m.val[0]&7)) return false;
   }

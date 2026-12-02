@@ -45,6 +45,7 @@ enum {
   L_JUMP,
   L_SPECIAL,
   L_NOISE_MACRO,
+  L_ENV_OFF_REL,
   L_MAX
 };
 
@@ -60,6 +61,7 @@ const char* lossNames[L_MAX]={
   "jumps (the target order is converted with the channel state of the order listed before it)",
   "instruments whose Special macro changes during a note (its first value is exported)",
   "instruments with a Noise Freq macro (not exported; the noise clock comes from 1Dxx only)",
+  "instruments with the envelope off (a macro release keeps the voice on in Furnace; exported as a key off)",
 };
 
 struct Cell {
@@ -142,6 +144,7 @@ void DivExportXMP::run() {
     if (hasMacros(ins)) loss[L_MACROS]++;
     if (!ps1SpecialStatic(ins)) loss[L_SPECIAL]++;
     if (ins->std.dutyMacro.len) loss[L_NOISE_MACRO]++;
+    if (ins->type==DIV_INS_PS1 && !ins->ps1.useEnv) loss[L_ENV_OFF_REL]++;
     std::map<int,int> local;
     for (int n=0; n<96; n++) {
       int fn=n+60;

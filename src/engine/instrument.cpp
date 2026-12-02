@@ -3472,13 +3472,15 @@ void DivInstrument::readFeaturePS(SafeReader& reader, short version) {
       // bit 1 noise, bit 2 pitch mod. they load as a one-value Special macro, which holds
       // the same bits for the whole note. the "MA" feature is written before "ps", so the
       // file's own macros are already in place here.
-      if (psVersion<3 && (flags&7)) {
+      // PS1 playback never read ex1 before version 3, so whatever it holds (left over from
+      // another instrument type) is replaced, and the old enables always survive.
+      if (psVersion<3) {
         int bits=((flags&1)?PS1_SPECIAL_REVERB:0)|((flags&2)?PS1_SPECIAL_NOISE:0)|((flags&4)?PS1_SPECIAL_PMOD:0);
-        if (std.ex1Macro.len==0) {
+        if (std.ex1Macro.len>0) logW("PS1 instrument: unused ex1 macro from before the Special macro replaced");
+        std.ex1Macro=DivInstrumentMacro(DIV_MACRO_EX1);
+        if (bits) {
           std.ex1Macro.len=1;
           std.ex1Macro.val[0]=bits;
-        } else {
-          logW("PS1 instrument: old reverb/noise/pitch mod flags %d dropped, a Special macro is already present",bits);
         }
       }
     }

@@ -231,6 +231,43 @@ static int fmtArm() {
       if (!okc) migOK=false;
     }
   }
+  // an ex1 macro left over from another instrument type (PS1 playback never read it before
+  // version 3): an old file replaces it with the flags' one-value macro (or nothing); a version 3
+  // file keeps it as its Special macro.
+  {
+    DivInstrument m;
+    m.type=DIV_INS_PS1;
+    m.std.ex1Macro.len=2; m.std.ex1Macro.val[0]=5; m.std.ex1Macro.val[1]=3;
+    SafeWriter mw;
+    mw.init();
+    m.putInsData2(&mw,false);
+    std::vector<unsigned char> mb(mw.getFinalBuf(),mw.getFinalBuf()+mw.size());
+    mw.finish();
+    size_t po=0;
+    for (size_t q=12; q+4<=mb.size();) {
+      if (mb[q]=='E' && mb[q+1]=='N') break;
+      unsigned short ql=mb[q+2]|(mb[q+3]<<8);
+      if (mb[q]=='p' && mb[q+1]=='s') po=q;
+      q+=4+ql;
+    }
+    struct { int ver, flags, wantLen, wantVal; } cases[]={
+      {2,0x01,1,PS1_SPECIAL_REVERB},
+      {1,0x00,0,0},
+      {3,0x00,2,5},
+    };
+    for (auto& t: cases) {
+      std::vector<unsigned char> v=mb;
+      if (!po) { migOK=false; break; }
+      v[po+4]=t.ver;
+      v[po+9]=t.flags;
+      DivInstrument r;
+      SafeReader rd(v.data(),v.size());
+      r.readInsData(rd,DIV_ENGINE_VERSION,NULL);
+      bool okc=r.std.ex1Macro.len==t.wantLen && (t.wantLen==0 || r.std.ex1Macro.val[0]==t.wantVal);
+      printf("  leftover ex1 [5,3], ps v%d flags %02x -> Special len %d val %d (want len %d val %d): %s\n",t.ver,t.flags,r.std.ex1Macro.len,r.std.ex1Macro.len?r.std.ex1Macro.val[0]:0,t.wantLen,t.wantVal,okc?"OK":"FAIL");
+      if (!okc) migOK=false;
+    }
+  }
   printf("migration: %s\n",migOK?"OK":"FAIL");
   w.finish();
   return (typeOK && rtOK && caught && v1OK && futOK && mapOK && migOK)?0:1;
