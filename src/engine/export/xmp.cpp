@@ -100,6 +100,9 @@ void DivExportXMP::run() {
     failed=true; running=false; return;
   }
   DivPlatformPS1* ps1=(DivPlatformPS1*)e->getDispatch(sys);
+  if (ps1->rate!=(int)PS1SPUBridge::RATE) {
+    logAppendf("WARNING: custom clock (SPU output %d Hz); xmplayer runs on a stock %d Hz SPU, so envelopes and reverb play at that speed",ps1->rate,(int)PS1SPUBridge::RATE);
+  }
   DivSubSong* sub=e->curSubSong;
   int chans=MIN(24,e->getTotalChannelCount());
   int patLen=sub->patLen;
