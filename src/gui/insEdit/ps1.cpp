@@ -38,7 +38,10 @@
 struct PS1EnvGraph {
   std::vector<unsigned short> held, rel;
   size_t aEnd, dEnd, sEnd;
+  // sMoving: still changing at the end of its 6 s window; rState: 0 reaches silence,
+  // 1 still falling after 6 s, 2 never moves
   bool sMoving;
+  int rState;
   unsigned short slLevel;
 };
 
@@ -54,29 +57,55 @@ static void drawPS1Env(unsigned short a1, unsigned short a2, const ImVec2& size,
   const size_t rate=PS1SPUBridge::RATE;
   if (a1!=cA1 || a2!=cA2) {
     cA1=a1; cA2=a2;
-    // held for 6 s
-    g.held.resize(rate*6);
+    // each phase is watched for up to 6 s of its own, so a slow attack does not eat the
+    // decay's window: run the held envelope once per phase, each run 6 s past the last end
+    const size_t win=rate*6;
+    g.held.resize(win);
     PS1SPUBridge::envelope(a1,a2,g.held.size(),g.held.data(),g.held.size());
-    size_t n=g.held.size();
     g.aEnd=0;
-    while (g.aEnd<n && g.held[g.aEnd]<0x7fff) g.aEnd++;
+    while (g.aEnd<g.held.size() && g.held[g.aEnd]<0x7fff) g.aEnd++;
     // the sustain level the decay heads for ((SL+1)*0x800, so SL 15 means no decay)
     g.slLevel=(unsigned short)MIN(0x7fff,((a1&15)+1)*0x800);
+    g.held.resize(g.aEnd+win);
+    PS1SPUBridge::envelope(a1,a2,g.held.size(),g.held.data(),g.held.size());
     g.dEnd=g.aEnd;
-    while (g.dEnd<n && g.held[g.dEnd]>g.slLevel) g.dEnd++;
-    // the sustain phase runs until the level stops moving
-    g.sEnd=g.dEnd;
-    for (size_t i=n-1; i>g.dEnd; i--) {
-      if (g.held[i]!=g.held[i-1]) { g.sEnd=i; break; }
+    while (g.dEnd<g.held.size() && g.held[g.dEnd]>g.slLevel) g.dEnd++;
+    g.held.resize(MIN(g.dEnd,g.aEnd+win)+win);
+    PS1SPUBridge::envelope(a1,a2,g.held.size(),g.held.data(),g.held.size());
+    size_t n=g.held.size();
+    size_t sFrom=MIN(g.dEnd,n-1);
+    // the sustain ends at its terminal level (0 decreasing, full increasing). a level that
+    // never changes holds; one still short of its terminal level after 6 s keeps moving (a
+    // slow linear rate can sit on one value for hundreds of samples)
+    unsigned short term=(a2&0x4000)?0:0x7fff;
+    g.sEnd=sFrom;
+    while (g.sEnd<n && g.held[g.sEnd]!=term) g.sEnd++;
+    bool sChanges=false;
+    for (size_t i=sFrom+1; i<n; i++) {
+      if (g.held[i]!=g.held[sFrom]) { sChanges=true; break; }
     }
-    g.sMoving=(g.sEnd>=n-1);
-    // release from full level: key off when the attack peaks
-    size_t ko=MIN(g.aEnd,n);
-    std::vector<unsigned short> r(ko+rate*4);
-    PS1SPUBridge::envelope(a1,a2,ko,r.data(),r.size());
-    size_t rEnd=ko;
+    if (g.sEnd>=n) {
+      g.sMoving=sChanges;
+      g.sEnd=sChanges?n-1:sFrom;
+    } else {
+      g.sMoving=false;
+    }
+    // release from full level: key off on the sample after the attack peak, so the peak step
+    // runs and the release starts from it
+    size_t pk=MIN(g.aEnd,n-1);
+    std::vector<unsigned short> r(pk+1+win);
+    PS1SPUBridge::envelope(a1,a2,pk+1,r.data(),r.size());
+    size_t rEnd=pk;
     while (rEnd<r.size() && r[rEnd]>0) rEnd++;
-    g.rel.assign(r.begin()+ko,r.begin()+MIN(r.size(),rEnd+1));
+    if (rEnd<r.size()) {
+      g.rState=0;
+    } else {
+      g.rState=2;
+      for (size_t i=pk+1; i<r.size(); i++) {
+        if (r[i]!=r[pk]) { g.rState=1; break; }
+      }
+    }
+    g.rel.assign(r.begin()+pk,r.begin()+MIN(r.size(),rEnd+1));
   }
 
   ImDrawList* dl=ImGui::GetWindowDrawList();
@@ -138,9 +167,10 @@ static void drawPS1Env(unsigned short a1, unsigned short a2, const ImVec2& size,
 
   if (ImGui::IsItemHovered()) {
     auto ms=[&](size_t samples)->float { return 1000.0f*(float)samples/(float)rate; };
-    String sus=g.sMoving?String(_("still moving after 6 s")):fmt::sprintf(_("%.0f ms"),ms(g.sEnd-MIN(g.sEnd,g.dEnd)));
-    ImGui::SetTooltip(_("attack %.1f ms, decay %.0f ms, sustain %s, release %.1f ms\n(at 44.1 kHz; widths grow with the log of each phase's length)"),
-      ms(MIN(g.aEnd,n)),ms(g.dEnd-MIN(g.dEnd,g.aEnd)),sus.c_str(),ms(g.rel.size()?g.rel.size()-1:0));
+    String sus=g.sMoving?String(_("still moving after 6 s")):(g.sEnd==MIN(g.dEnd,n-1) && g.held[g.sEnd]!=((a2&0x4000)?0:0x7fff))?String(_("holds")):fmt::sprintf(_("%.0f ms"),ms(g.sEnd-MIN(g.sEnd,g.dEnd)));
+    String rls=(g.rState==2)?String(_("holds")):(g.rState==1)?String(_("still falling after 6 s")):fmt::sprintf(_("%.1f ms"),ms(g.rel.size()?g.rel.size()-1:0));
+    ImGui::SetTooltip(_("attack %.1f ms, decay %.0f ms, sustain %s, release %s\n(at 44.1 kHz; widths grow with the log of each phase's length)"),
+      ms(MIN(g.aEnd,n)),ms(g.dEnd-MIN(g.dEnd,g.aEnd)),sus.c_str(),rls.c_str());
   }
 }
 
