@@ -79,6 +79,20 @@ static void drawPS1Env(unsigned short a1, unsigned short a2, const ImVec2& size,
   }
 }
 
+// Special macro bits, SNES order (PS1_SPECIAL_* in instrument.h).
+static const char* ps1ModeBits[4]={
+  _N("noise"),
+  _N("reverb"),
+  _N("pitch mod"),
+  NULL
+};
+
+// the noise clock is shared by all 24 voices: the last value written in a tick wins.
+static void macroHoverPS1Noise(int id, float val, void* u) {
+  int v=(int)val;
+  ImGui::SetTooltip(_("%d: %d (shift %d, step %d)\nthe noise clock is shared by all voices: the last voice to set it wins"),id,v,v>>2,v&3);
+}
+
 void FurnaceGUI::insEditPS1(DivInstrument* ins) {
   std::vector<FurnaceGUIMacroDesc> macroList;
 
@@ -154,10 +168,6 @@ void FurnaceGUI::insEditPS1(DivInstrument* ins) {
       P(ImGui::Checkbox(_("Exponential release"),&ins->ps1.rrExp));
     }
 
-    ImGui::Separator();
-    P(ImGui::Checkbox(_("Reverb"),&ins->ps1.reverb));
-    P(ImGui::Checkbox(_("Noise"),&ins->ps1.noise));
-    P(ImGui::Checkbox(_("Pitch mod"),&ins->ps1.pitchMod));
 
     ImGui::Text("ADSR: %.4X %.4X",ins->ps1.getHwADSR1(),ins->ps1.getHwADSR2());
     ImGui::EndTabItem();
@@ -167,6 +177,8 @@ void FurnaceGUI::insEditPS1(DivInstrument* ins) {
     macroList.push_back(FurnaceGUIMacroDesc(_("Volume"),&ins->std.volMacro,0,127,160,uiColors[GUI_COLOR_MACRO_VOLUME]));
     macroList.push_back(FurnaceGUIMacroDesc(_("Arpeggio"),&ins->std.arpMacro,-120,120,160,uiColors[GUI_COLOR_MACRO_PITCH],true,NULL,macroHoverNote,false,NULL,true,ins->std.arpMacro.val));
     macroList.push_back(FurnaceGUIMacroDesc(_("Pitch"),&ins->std.pitchMacro,-2048,2047,160,uiColors[GUI_COLOR_MACRO_PITCH],true,macroRelativeMode));
+    macroList.push_back(FurnaceGUIMacroDesc(_("Noise Freq"),&ins->std.dutyMacro,0,63,160,uiColors[GUI_COLOR_MACRO_NOISE],false,NULL,macroHoverPS1Noise));
+    macroList.push_back(FurnaceGUIMacroDesc(_("Special"),&ins->std.ex1Macro,0,3,64,uiColors[GUI_COLOR_MACRO_OTHER],false,NULL,NULL,true,ps1ModeBits));
 
     drawMacros(macroList,macroEditStateMacros,ins);
     ImGui::EndTabItem();

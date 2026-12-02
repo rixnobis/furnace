@@ -24,6 +24,7 @@
 
 #include "xm.h"
 #include "../engine.h"
+#include "../platform/ps1.h"
 #include "../../ta-log.h"
 #include <fmt/printf.h>
 #include <math.h>
@@ -380,11 +381,11 @@ void DivExportXM::run() {
     // volume envelope from the hardware ADSR
     bool isPS1=ins->type==DIV_INS_PS1;
     unsigned short a1=isPS1?ins->ps1.getHwADSR1():0x000f, a2=isPS1?ins->ps1.getHwADSR2():0x0000;
-    if (isPS1) {
-      if (ins->ps1.reverb) loss[L_REVERB]++;
-      if (ins->ps1.noise) loss[L_NOISE]++;
-      if (ins->ps1.pitchMod) loss[L_PMOD]++;
-    }
+    // the Special macro applies to any instrument type
+    int special=ps1SpecialAny(ins);
+    if (special&PS1_SPECIAL_REVERB) loss[L_REVERB]++;
+    if (special&PS1_SPECIAL_NOISE) loss[L_NOISE]++;
+    if (special&PS1_SPECIAL_PMOD) loss[L_PMOD]++;
     ADSRSim sim;
     sim.start(a1,a2);
     int pts[12][2];

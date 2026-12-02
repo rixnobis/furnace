@@ -1,7 +1,7 @@
 // Ours. Headless positive/negative control for DivPlatformPS1.
 // Instantiates the platform directly with a bare DivEngine (never init()ed) as parent,
 // holding one 44100 Hz 1 kHz sine sample and one Amiga-type instrument.
-// usage: ps1spu_test <on|off|two|time|fmt|adsr|pan|reverb|noise|pmod|rvbregs|spu|upload> <out.wav>
+// usage: ps1spu_test <on|off|two|time|fmt|adsr|pan|reverb|noise|pmod|special|rvbregs|spu|upload> <out.wav>
 //   on/off: one instance, note on / no note, 0.5 s
 //   two:    instances A (note on) and B (no note) rendered alternately, tick by tick, 0.5 s
 //   time:   one instance, note on, 10 s, prints the wall time of the render loop
@@ -92,8 +92,11 @@ static bool samePS1(const DivInstrument& a, const DivInstrument& b) {
   bool ok=true;
 #define CHK(f) if (x.f!=y.f) { printf("  MISMATCH %s: %d != %d\n",#f,(int)x.f,(int)y.f); ok=false; }
   CHK(ar) CHK(arExp) CHK(dr) CHK(sl) CHK(sr) CHK(srDec) CHK(srExp) CHK(rr) CHK(rrExp)
-  CHK(reverb) CHK(noise) CHK(pitchMod) CHK(useEnv)
+  CHK(useEnv)
 #undef CHK
+  const DivInstrumentMacro& ma=a.std.ex1Macro;
+  const DivInstrumentMacro& mb=b.std.ex1Macro;
+  if (ma.len!=mb.len || (ma.len && ma.val[0]!=mb.val[0])) { printf("  MISMATCH Special macro: len %d/%d\n",ma.len,mb.len); ok=false; }
   if (a.type!=b.type) { printf("  MISMATCH type: %d != %d\n",(int)a.type,(int)b.type); ok=false; }
   if (a.name!=b.name) { printf("  MISMATCH name\n"); ok=false; }
   return ok;
@@ -105,7 +108,7 @@ static int fmtArm() {
   a.name="psx";
   a.ps1.ar=60; a.ps1.arExp=true; a.ps1.dr=9; a.ps1.sl=5;
   a.ps1.sr=77; a.ps1.srDec=true; a.ps1.srExp=true; a.ps1.rr=21; a.ps1.rrExp=true;
-  a.ps1.reverb=true; a.ps1.noise=false; a.ps1.pitchMod=true; a.ps1.useEnv=false;
+  a.std.ex1Macro.len=1; a.std.ex1Macro.val[0]=PS1_SPECIAL_REVERB|PS1_SPECIAL_PMOD; a.ps1.useEnv=false;
   printf("in-memory DIV_INS_PS1=%d ADSR1=%04x ADSR2=%04x\n",(int)DIV_INS_PS1,a.ps1.getADSR1(),a.ps1.getADSR2());
 
   SafeWriter w;
@@ -166,7 +169,7 @@ static int fmtArm() {
   unsigned short nfl=fl+3;
   fut.push_back(nfl&0xff); fut.push_back(nfl>>8);
   fut.insert(fut.end(),buf+psOff+4,buf+psOff+4+fl);
-  fut[psOff+4]=3; // version 3
+  fut[psOff+4]=PS1_INS_FORMAT_VERSION+1; // a future version
   fut.push_back(0xaa); fut.push_back(0xbb); fut.push_back(0xcc);
   fut.insert(fut.end(),buf+psOff+4+fl,buf+len);
   unsigned int blk=fut.size()-8; // INS2 block length field
@@ -177,7 +180,7 @@ static int fmtArm() {
     d.readInsData(r,DIV_ENGINE_VERSION,NULL);
   }
   bool futOK=samePS1(a,d);
-  printf("future ps v3 (+3 unknown bytes): %s\n",futOK?"v2 fields equal, rest skipped":"FAIL");
+  printf("future ps v%d (+3 unknown bytes): %s\n",PS1_INS_FORMAT_VERSION+1,futOK?"known fields equal, rest skipped":"FAIL");
 
   // helper mapping
   bool mapOK=insTypeFromFile(DIV_INS_FILE_PS1)==DIV_INS_PS1 &&
@@ -185,8 +188,94 @@ static int fmtArm() {
     insTypeFromFile((unsigned short)DIV_INS_PS1)!=DIV_INS_PS1 &&
     insTypeToFile(insTypeFromFile((unsigned short)DIV_INS_PS1))==(unsigned short)DIV_INS_PS1;
   printf("type helpers (upstream pass-through, foreign %d kept distinct and written back): %s\n",(int)DIV_INS_PS1,mapOK?"OK":"FAIL");
+
+  // migration: before ps version 3 the flag byte (payload offset 5) carried bit 0 reverb,
+  // bit 1 noise, bit 2 pitch mod; they load as a one-value Special macro (noise 1, reverb 2,
+  // pitch mod 4). the instrument here has no macros, so the "MA" feature is absent.
+  bool migOK=true;
+  {
+    DivInstrument m;
+    m.type=DIV_INS_PS1;
+    SafeWriter mw;
+    mw.init();
+    m.putInsData2(&mw,false);
+    std::vector<unsigned char> mb(mw.getFinalBuf(),mw.getFinalBuf()+mw.size());
+    mw.finish();
+    size_t po=0;
+    for (size_t q=12; q+4<=mb.size();) {
+      if (mb[q]=='E' && mb[q+1]=='N') break;
+      unsigned short ql=mb[q+2]|(mb[q+3]<<8);
+      if (mb[q]=='p' && mb[q+1]=='s') po=q;
+      q+=4+ql;
+    }
+    printf("migration: written flag byte %02x (expect 00), version %d\n",po?mb[po+9]:0xff,po?mb[po+4]:-1);
+    if (!po || mb[po+9]!=0 || mb[po+4]!=PS1_INS_FORMAT_VERSION) migOK=false;
+    struct { int ver, flags, wantLen, wantVal; } cases[]={
+      {1,0x01,1,PS1_SPECIAL_REVERB},
+      {1,0x02,1,PS1_SPECIAL_NOISE},
+      {1,0x04,1,PS1_SPECIAL_PMOD},
+      {2,0x07,1,PS1_SPECIAL_REVERB|PS1_SPECIAL_NOISE|PS1_SPECIAL_PMOD},
+      {2,0x08,0,0}, // bit 3 (envelope off) is not a Special bit
+      {1,0x00,0,0}, // negative: no flags, no macro
+      {3,0x07,0,0}, // negative: version 3 ignores bits 0-2
+    };
+    for (auto& t: cases) {
+      std::vector<unsigned char> v=mb;
+      v[po+4]=t.ver;
+      v[po+9]=t.flags;
+      DivInstrument r;
+      SafeReader rd(v.data(),v.size());
+      r.readInsData(rd,DIV_ENGINE_VERSION,NULL);
+      bool okc=r.std.ex1Macro.len==t.wantLen && (t.wantLen==0 || r.std.ex1Macro.val[0]==t.wantVal);
+      printf("  ps v%d flags %02x -> Special len %d val %d (want len %d val %d): %s\n",t.ver,t.flags,r.std.ex1Macro.len,r.std.ex1Macro.len?r.std.ex1Macro.val[0]:0,t.wantLen,t.wantVal,okc?"OK":"FAIL");
+      if (!okc) migOK=false;
+    }
+  }
+  // an ex1 macro left over from another instrument type (PS1 playback never read it before
+  // version 3): an old file replaces it with the flags' one-value macro (or nothing); a version 3
+  // file keeps it as its Special macro.
+  {
+    DivInstrument m;
+    m.type=DIV_INS_PS1;
+    m.std.ex1Macro.len=2; m.std.ex1Macro.val[0]=5; m.std.ex1Macro.val[1]=3;
+    m.std.dutyMacro.len=1; m.std.dutyMacro.val[0]=7;
+    SafeWriter mw;
+    mw.init();
+    m.putInsData2(&mw,false);
+    std::vector<unsigned char> mb(mw.getFinalBuf(),mw.getFinalBuf()+mw.size());
+    mw.finish();
+    size_t po=0;
+    for (size_t q=12; q+4<=mb.size();) {
+      if (mb[q]=='E' && mb[q+1]=='N') break;
+      unsigned short ql=mb[q+2]|(mb[q+3]<<8);
+      if (mb[q]=='p' && mb[q+1]=='s') po=q;
+      q+=4+ql;
+    }
+    struct { int ver, flags, wantLen, wantVal; } cases[]={
+      {2,0x01,1,PS1_SPECIAL_REVERB},
+      {1,0x00,0,0},
+      {3,0x00,2,5},
+    };
+    for (auto& t: cases) {
+      std::vector<unsigned char> v=mb;
+      if (!po) { migOK=false; break; }
+      v[po+4]=t.ver;
+      v[po+9]=t.flags;
+      DivInstrument r;
+      SafeReader rd(v.data(),v.size());
+      r.readInsData(rd,DIV_ENGINE_VERSION,NULL);
+      bool okc=r.std.ex1Macro.len==t.wantLen && (t.wantLen==0 || r.std.ex1Macro.val[0]==t.wantVal);
+      printf("  leftover ex1 [5,3], ps v%d flags %02x -> Special len %d val %d (want len %d val %d): %s\n",t.ver,t.flags,r.std.ex1Macro.len,r.std.ex1Macro.len?r.std.ex1Macro.val[0]:0,t.wantLen,t.wantVal,okc?"OK":"FAIL");
+      if (!okc) migOK=false;
+      int wantDuty=(t.ver>=3)?1:0;
+      bool okd=r.std.dutyMacro.len==wantDuty;
+      printf("  leftover duty [7], ps v%d -> Noise Freq len %d (want %d): %s\n",t.ver,r.std.dutyMacro.len,wantDuty,okd?"OK":"FAIL");
+      if (!okd) migOK=false;
+    }
+  }
+  printf("migration: %s\n",migOK?"OK":"FAIL");
   w.finish();
-  return (typeOK && rtOK && caught && v1OK && futOK && mapOK)?0:1;
+  return (typeOK && rtOK && caught && v1OK && futOK && mapOK && migOK)?0:1;
 }
 
 static double rmsOf(const std::vector<short>& v, size_t from, size_t n) {
@@ -265,9 +354,11 @@ static int addPS1Ins(DivEngine& e, int sample, bool reverb, bool noise, bool pit
   DivInstrument* ins=new DivInstrument;
   ins->type=DIV_INS_PS1;
   ins->amiga.initSample=sample;
-  ins->ps1.reverb=reverb;
-  ins->ps1.noise=noise;
-  ins->ps1.pitchMod=pitchMod;
+  int bits=(noise?PS1_SPECIAL_NOISE:0)|(reverb?PS1_SPECIAL_REVERB:0)|(pitchMod?PS1_SPECIAL_PMOD:0);
+  if (bits) {
+    ins->std.ex1Macro.len=1;
+    ins->std.ex1Macro.val[0]=bits;
+  }
   e.song.ins.push_back(ins);
   e.song.insLen=e.song.ins.size();
   return e.song.insLen-1;
@@ -478,6 +569,161 @@ static int pmodArm(DivEngine& e) {
   // without modulation the spread is the estimator's own (+-1 crossing per 10 ms window).
   bool ok=(hi0-lo0)<20 && (hi-lo)>200 && (hiV0-loV0)<20;
   printf("pitch mod arm: %s\n",ok?"OK":"FAIL");
+  return ok?0:1;
+}
+
+// ---- Special / Noise Freq macro arm ----
+
+static void setMacro(DivInstrumentMacro& m, const std::vector<int>& v) {
+  m.len=v.size();
+  for (size_t i=0; i<v.size(); i++) m.val[i]=v[i];
+}
+
+// voice-mask bit and noise clock as last written, from the platform's register pool
+static int maskBit(DivPlatformPS1& p, unsigned int regLo, int ch) {
+  const unsigned short* r=(const unsigned short*)p.getRegisterPool();
+  unsigned int m=r[(regLo-0xc00)>>1]|((unsigned int)r[(regLo+2-0xc00)>>1]<<16);
+  return (m>>ch)&1;
+}
+static int noiseClock(DivPlatformPS1& p) {
+  const unsigned short* r=(const unsigned short*)p.getRegisterPool();
+  return (r[(0xdaa-0xc00)>>1]>>8)&0x3f;
+}
+
+static int specialArm(DivEngine& e, const char* wavPath) {
+  const int rate=44100;
+  const size_t tickLen=rate/60;
+  bool ok=true;
+  DivSample* s=newSample(rate,rate);
+  for (int i=0; i<rate; i++) s->data16[i]=(short)round(16000.0*sin(2.0*M_PI*1000.0*i/rate));
+  int ss=addSample(e,s);
+
+  // (1) noise -> tone snare: 8 ticks of noise, then the sample. negative control: the same
+  // instrument with no Special macro is the sample from the start.
+  int insSnare=addPS1Ins(e,ss,false,false,false);
+  setMacro(e.song.ins[insSnare]->std.ex1Macro,{1,1,1,1,1,1,1,1,0});
+  int insTone=addPS1Ins(e,ss,false,false,false);
+  std::vector<short> L, R;
+  double fl, ce, pk, sh;
+  // a bright noise clock: at the default (0x20) the LFSR steps slowly enough that most of the
+  // energy of 93 ms lands in the lowest bins and reads as one peak.
+  renderSeq(e,DivConfig(),{{0,insSnare,108}},0x3c,rate/2,L,R);
+  if (wavPath) writeWav(wavPath,L,R,rate);
+  spectrum(L,0,1,fl,ce,pk,sh);
+  printf("snare (Special 1x8 then 0): 0-93 ms flatness=%.4f centroid=%.0f Hz peak=%.0f Hz share=%.3f\n",fl,ce,pk,sh);
+  bool noiseHead=sh<0.5;
+  spectrum(L,9*tickLen,3,fl,ce,pk,sh);
+  printf("snare: from tick 9, 279 ms: peak=%.0f Hz share=%.3f\n",pk,sh);
+  bool toneTail=sh>0.9 && fabs(pk-1000)<20;
+  renderSeq(e,DivConfig(),{{0,insTone,108}},0x3c,rate/2,L,R);
+  spectrum(L,0,1,fl,ce,pk,sh);
+  printf("no Special macro (control): 0-93 ms peak=%.0f Hz share=%.3f\n",pk,sh);
+  bool ctrlTone=sh>0.9 && fabs(pk-1000)<20;
+  printf("  noise head %s, tone tail %s, control tone %s\n",noiseHead?"OK":"FAIL",toneTail?"OK":"FAIL",ctrlTone?"OK":"FAIL");
+  if (!(noiseHead && toneTail && ctrlTone)) ok=false;
+
+  // (2) pitch mod switched on mid-note: voice 1 carrier, voice 0 a 5 Hz modulator. 30 ticks
+  // without, then PMON on.
+  DivSample* m=newSample(rate,rate);
+  for (int i=0; i<rate; i++) m->data16[i]=(short)round(16000.0*sin(2.0*M_PI*5.0*i/rate));
+  m->loop=true; m->loopStart=0; m->loopEnd=rate; m->loopMode=DIV_SAMPLE_LOOP_FORWARD;
+  int sm=addSample(e,m);
+  int insMod=addPS1Ins(e,sm,false,false,false);
+  int insCar=addPS1Ins(e,ss,false,false,false);
+  {
+    std::vector<int> v(31,0);
+    v[30]=PS1_SPECIAL_PMOD;
+    setMacro(e.song.ins[insCar]->std.ex1Macro,v);
+  }
+  renderSeq(e,DivConfig(),{{0,insMod,108},{1,insCar,108}},-1,rate*3/2,L,R);
+  double lo0, hi0, lo1, hi1;
+  freqRange(L,2*tickLen,28*tickLen,lo0,hi0);
+  freqRange(L,32*tickLen,rate*7/5,lo1,hi1);
+  printf("pitch mod on at tick 30: ticks 2-28 voice-1 frequency %.1f..%.1f Hz, after tick 32 %.1f..%.1f Hz\n",lo0,hi0,lo1,hi1);
+  if (!((hi0-lo0)<20 && (hi1-lo1)>200)) ok=false;
+
+  // (3) register level: Special 1,2,4,0 on voice 3 sets NON, EON, PMON in turn, live; the same
+  // macro on voice 0 never sets PMON (voice 0 cannot be modulated).
+  int insSeq=addPS1Ins(e,ss,false,false,false);
+  setMacro(e.song.ins[insSeq]->std.ex1Macro,{PS1_SPECIAL_NOISE,PS1_SPECIAL_REVERB,PS1_SPECIAL_PMOD,0});
+  // (4) Noise Freq: voice 0 writes 08 then 38, voice 1 writes 18 once. voices are ticked
+  // 0..23, so tick 1 ends with voice 1's 18 and tick 2 with voice 0's 38.
+  int insNf0=addPS1Ins(e,ss,false,false,false);
+  setMacro(e.song.ins[insNf0]->std.dutyMacro,{0x08,0x38});
+  int insNf1=addPS1Ins(e,ss,false,false,false);
+  setMacro(e.song.ins[insNf1]->std.dutyMacro,{0x18});
+  {
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    short bl[tickLen], br[tickLen];
+    short* bufs[2]={bl,br};
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,3,insSeq));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,108));
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,insSeq));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+    const int want[4][3]={{1,0,0},{0,1,0},{0,0,1},{0,0,0}};
+    for (int t=0; t<4; t++) {
+      p.tick(true);
+      p.acquire(bufs,tickLen);
+      int n=maskBit(p,0xd94,3), rv=maskBit(p,0xd98,3), pm=maskBit(p,0xd90,3), pm0=maskBit(p,0xd90,0);
+      bool okt=n==want[t][0] && rv==want[t][1] && pm==want[t][2] && pm0==0;
+      printf("Special tick %d: voice 3 NON=%d EON=%d PMON=%d, voice 0 PMON=%d: %s\n",t+1,n,rv,pm,pm0,okt?"OK":"FAIL");
+      if (!okt) ok=false;
+    }
+    p.quit();
+  }
+  {
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    short bl[tickLen], br[tickLen];
+    short* bufs[2]={bl,br};
+    int before=noiseClock(p);
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,insNf0));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,1,insNf1));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,1,108));
+    int got[3];
+    for (int t=0; t<3; t++) {
+      p.tick(true);
+      p.acquire(bufs,tickLen);
+      got[t]=noiseClock(p);
+    }
+    printf("Noise Freq: before %02x, ticks 1-3: %02x %02x %02x (want 18 38 38)\n",before,got[0],got[1],got[2]);
+    if (!(before==PS1_NOISE_DEFAULT && got[0]==0x18 && got[1]==0x38 && got[2]==0x38)) ok=false;
+    p.quit();
+  }
+  {
+    // negative control: no Noise Freq macro leaves the clock at its reset value
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    short bl[tickLen], br[tickLen];
+    short* bufs[2]={bl,br};
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,insTone));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+    for (int t=0; t<3; t++) { p.tick(true); p.acquire(bufs,tickLen); }
+    printf("no Noise Freq macro (control): clock %02x (want %02x)\n",noiseClock(p),PS1_NOISE_DEFAULT);
+    if (noiseClock(p)!=PS1_NOISE_DEFAULT) ok=false;
+    p.quit();
+  }
+  // an LFO-mode Special macro (square, bottom 0, top 4, speed 0, phase 512) emits 4 on every
+  // tick: the exports must read what it emits, not its parameters in val[]
+  {
+    DivInstrument li;
+    li.type=DIV_INS_PS1;
+    DivInstrumentMacro& m=li.std.ex1Macro;
+    m.open=2<<1; m.len=16;
+    m.val[0]=0; m.val[1]=4; m.val[11]=0; m.val[12]=2; m.val[13]=512;
+    int a=ps1SpecialAny(&li), f=ps1SpecialFirst(&li);
+    bool st=ps1SpecialStatic(&li);
+    printf("LFO square Special: any %d first %d static %d (want 4 4 1)\n",a,f,st?1:0);
+    bool lok=(a==4 && f==4 && st);
+    printf("LFO-mode Special macro exports what it emits: %s\n",lok?"OK":"FAIL");
+    if (!lok) ok=false;
+  }
+  printf("special arm: %s\n",ok?"OK":"FAIL");
   return ok?0:1;
 }
 
@@ -922,7 +1168,7 @@ static int xmpArm(const char* songPath) {
       if (s>=numSmp) { printf("instrument %u note %d: sample %u of %u: FAIL\n",i,n,s,numSmp); fails++; continue; }
       size_t r=smpOff+s*32;
       unsigned flags=x[r+22];
-      bool ok=u32(r+28)==wantAdsr && (flags&4) && (bool)(flags&8)==ins->ps1.reverb && (bool)(flags&16)==ins->ps1.noise && (bool)(flags&32)==ins->ps1.pitchMod;
+      bool ok=u32(r+28)==wantAdsr && (flags&4) && (bool)(flags&8)==(bool)(ps1SpecialFirst(ins)&PS1_SPECIAL_REVERB) && (bool)(flags&16)==(bool)(ps1SpecialFirst(ins)&PS1_SPECIAL_NOISE) && (bool)(flags&32)==(bool)(ps1SpecialFirst(ins)&PS1_SPECIAL_PMOD);
       if (!ok) { printf("instrument %u sample record %u: adsr %08x flags %02x, want %08x: FAIL\n",i,s,u32(r+28),flags,wantAdsr); fails++; }
       checked++;
     }
@@ -1141,10 +1387,11 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"xmedge")==0) return xmEdgeArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
-  if (strcmp(mode,"reverb")==0 || strcmp(mode,"noise")==0 || strcmp(mode,"pmod")==0) {
+  if (strcmp(mode,"reverb")==0 || strcmp(mode,"noise")==0 || strcmp(mode,"pmod")==0 || strcmp(mode,"special")==0) {
     DivEngine e;
     if (strcmp(mode,"reverb")==0) return reverbArm(e);
     if (strcmp(mode,"noise")==0) return noiseArm(e);
+    if (strcmp(mode,"special")==0) return specialArm(e,argc>2?argv[2]:NULL);
     return pmodArm(e);
   }
   bool noteOn=strcmp(mode,"off")!=0;

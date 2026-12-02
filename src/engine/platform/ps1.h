@@ -27,16 +27,72 @@
 // the noise clock the platform starts with after a reset (SPUCNT bits 13-8)
 #define PS1_NOISE_DEFAULT 0x20
 
+// Special macro (ex1, PS1_SPECIAL_* bits) as the exports see it: the bits a note can ever
+// have (OR over the values), whether they stay the same for the whole note (no macro, or one
+// value with no delay, or every value equal), and the bits from the first macro tick.
+// a sequence is read from its values; an ADSR or LFO macro holds generator parameters in
+// val[], so it is run through the macro interpreter for a held note instead.
+static inline void ps1SpecialTrace(const DivInstrument* ins, int& any, int& first, bool& same) {
+  const DivInstrumentMacro& m=ins->std.ex1Macro;
+  any=0; first=0; same=true;
+  if (m.len==0) return;
+  if (((m.open>>1)&3)==0) {
+    // the first value plays on the note's first tick; a macro delay only holds it longer
+    first=m.val[0]&7;
+    for (int i=0; i<m.len; i++) {
+      any|=m.val[i]&7;
+      if ((m.val[i]&7)!=first) same=false;
+    }
+    return;
+  }
+  DivInstrumentMacro src=m;
+  DivMacroStruct st(DIV_MACRO_EX1);
+  st.init();
+  st.prepare(src,NULL);
+  bool seen=false;
+  for (int t=0; t<1024 && st.has; t++) {
+    st.doMacro(src,false,true);
+    if (!st.had) continue;
+    int v=st.val&7;
+    if (!seen) {
+      first=v;
+      seen=true;
+    } else if (v!=first) {
+      same=false;
+    }
+    any|=v;
+  }
+}
+static inline int ps1SpecialAny(const DivInstrument* ins) {
+  int any, first;
+  bool same;
+  ps1SpecialTrace(ins,any,first,same);
+  return any;
+}
+static inline int ps1SpecialFirst(const DivInstrument* ins) {
+  int any, first;
+  bool same;
+  ps1SpecialTrace(ins,any,first,same);
+  return first;
+}
+static inline bool ps1SpecialStatic(const DivInstrument* ins) {
+  int any, first;
+  bool same;
+  ps1SpecialTrace(ins,any,first,same);
+  return same;
+}
+
 // Sony PlayStation SPU, emulated by the pcsx-redux core (sound/ps1spu).
 // note on/off with samples, per-instrument ADSR, volume, panning, the per-voice
-// reverb/noise/pitch-mod enable bits, reverb presets (system flags) and the noise clock (1Dxx).
+// reverb/noise/pitch-mod enable bits (Special macro), reverb presets (system flags) and the
+// noise clock (1Dxx, Noise Freq macro).
 class DivPlatformPS1: public DivDispatch {
   struct Channel: public SharedChannel {
     int sample;
     bool volumeChanged;
     unsigned char panL, panR;
     unsigned short adsr1, adsr2;
-    bool reverb, noise, pitchMod, useEnv;
+    bool reverb, noise, pitchMod, useEnv, specialChanged;
     Channel(bool linear=true):
       SharedChannel(127,linear),
       sample(-1),
@@ -48,7 +104,8 @@ class DivPlatformPS1: public DivDispatch {
       reverb(false),
       noise(false),
       pitchMod(false),
-      useEnv(true) {}
+      useEnv(true),
+      specialChanged(false) {}
   };
   Channel chan[24];
   DivDispatchOscBuffer* oscBuf[24];
@@ -85,6 +142,7 @@ class DivPlatformPS1: public DivDispatch {
   void voiceWrite(int ch, unsigned int reg, unsigned short val);
   void uploadSamples();
   void writeMask(unsigned int regLo, unsigned int& mask, int ch, bool on, bool force=false);
+  void writeSpecial(int ch);
   void writeCtrl();
   void writeReverb();
   unsigned int reverbBase();
