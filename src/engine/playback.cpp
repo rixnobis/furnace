@@ -341,7 +341,12 @@ const char* cmdName[]={
   "KLATTSCH_BW_SCALE",
   "KLATTSCH_FORMANT_SHIFT",
 
-  "TEST_REG"
+  "TEST_REG",
+
+  "PS1_SWEEP_L",
+  "PS1_SWEEP_R",
+  "PS1_SWEEP_L_EXP",
+  "PS1_SWEEP_R_EXP"
 };
 
 // fail build if you forgot to update the array

@@ -904,7 +904,19 @@ bool DivInstrumentPS1::operator==(const DivInstrumentPS1& other) {
     _C(srExp) &&
     _C(rr) &&
     _C(rrExp) &&
-    _C(useEnv)
+    _C(useEnv) &&
+    _C(sweepL) &&
+    _C(sweepR) &&
+    _C(sweepExpL) &&
+    _C(sweepExpR) &&
+    _C(sweepDecL) &&
+    _C(sweepDecR) &&
+    _C(sweepNegL) &&
+    _C(sweepNegR) &&
+    _C(sweepRateL) &&
+    _C(sweepRateR) &&
+    _C(sweepStartL) &&
+    _C(sweepStartR)
   );
 }
 
@@ -1786,6 +1798,12 @@ void DivInstrument::writeFeaturePS(SafeWriter* w) {
   // flag byte: bits 0-2 (reverb/noise/pitch mod before version 3) are always 0 now;
   // bit 3 = envelope off (version 2).
   w->writeC(ps1.useEnv?0:8);
+  // version 4: sweep words (bit 15 = on; the mode, direction, phase and rate bits are kept for
+  // a side that is off) and the fixed start levels
+  w->writeS(ps1.getSweepWord(0)&(ps1.sweepL?0xffff:0x7fff));
+  w->writeS(ps1.getSweepWord(1)&(ps1.sweepR?0xffff:0x7fff));
+  w->writeC(ps1.sweepStartL);
+  w->writeC(ps1.sweepStartR);
 
   FEATURE_END;
 }
@@ -3487,6 +3505,20 @@ void DivInstrument::readFeaturePS(SafeReader& reader, short version) {
         }
       }
     }
+  }
+  if (psVersion>=4) {
+    for (int i=0; i<2; i++) {
+      if (reader.tell()+2>endOfFeat) break;
+      unsigned short w=reader.readS();
+      bool on=w&0x8000;
+      (i?ps1.sweepR:ps1.sweepL)=on;
+      (i?ps1.sweepExpR:ps1.sweepExpL)=w&0x4000;
+      (i?ps1.sweepDecR:ps1.sweepDecL)=w&0x2000;
+      (i?ps1.sweepNegR:ps1.sweepNegL)=w&0x1000;
+      (i?ps1.sweepRateR:ps1.sweepRateL)=w&127;
+    }
+    if (reader.tell()<endOfFeat) ps1.sweepStartL=reader.readC()&127;
+    if (reader.tell()<endOfFeat) ps1.sweepStartR=reader.readC()&127;
   }
 
   READ_FEAT_END;

@@ -13,6 +13,7 @@
 #include "core/psxemulator.h"
 #include "spu/interface.h"
 #include "spu/registers.h"
+#include "spu/volume.h"
 #include "supportpsx/adpcm.h"
 
 namespace {
@@ -145,6 +146,14 @@ void PS1SPUBridge::envelope(unsigned short adsr1, unsigned short adsr2, size_t k
     int v=on?env.step(i>=keyOffAt,on,i):0;
     out[i]=(unsigned short)std::max(0,std::min(0x7fff,v));
   }
+}
+
+void PS1SPUBridge::sweep(unsigned short startRaw, unsigned short sweepWord, size_t n, short* out) {
+  PCSX::SPU::VoiceVolume vol;
+  vol.reset();
+  vol.setLeft((int16_t)startRaw,0);
+  vol.setLeft((int16_t)sweepWord,0);
+  for (size_t i=0; i<n; i++) out[i]=(short)vol.currentLeft(i);
 }
 
 size_t PS1SPUBridge::decodeADPCM(const unsigned char* in, size_t len, short* out) {

@@ -352,6 +352,11 @@ enum DivDispatchCmds {
 
   DIV_CMD_TEST_REG, // (register, value)
 
+  DIV_CMD_PS1_SWEEP_L, // (xx: bit 7 decrease, bits 0-6 rate) linear volume sweep, left, from the current level
+  DIV_CMD_PS1_SWEEP_R, // same, right
+  DIV_CMD_PS1_SWEEP_L_EXP, // exponential, left
+  DIV_CMD_PS1_SWEEP_R_EXP, // exponential, right
+
   DIV_CMD_MAX
 };
 

@@ -1085,7 +1085,8 @@ struct DivInstrumentKlattsch {
 // 2: flag bit 3 = envelope off.
 // 3: the reverb/noise/pitch-mod flag bits (0-2) are no longer written; they became the
 // Special macro (a version <3 file with any of them set loads as a one-value Special macro).
-#define PS1_INS_FORMAT_VERSION 3
+// 4: appended per-side volume sweep: u16 sweep word L (0 = off), u16 sweep word R, u8 start L, u8 start R.
+#define PS1_INS_FORMAT_VERSION 4
 
 // bits of the PS1 Special macro (ex1), SNES order: the per-voice NON/EON/PMON enables.
 #define PS1_SPECIAL_NOISE 1
@@ -1106,6 +1107,23 @@ struct DivInstrumentPS1 {
   bool rrExp; // exponential release
   // false: the hardware envelope jumps to full and holds (getHwADSR*), volume comes from macros
   bool useEnv;
+  // per-side volume sweep (L/R), psx-spx voice volume registers. the start level is a
+  // fixed volume (0-127, channel volume scale) written right before the sweep word.
+  bool sweepL, sweepR;
+  bool sweepExpL, sweepExpR; // exponential
+  bool sweepDecL, sweepDecR; // decrease
+  bool sweepNegL, sweepNegR; // negative phase
+  unsigned char sweepRateL, sweepRateR; // 0-127 (shift<<2|step)
+  unsigned char sweepStartL, sweepStartR; // 0-127
+
+  // raw sweep register value of a side (0 = left, 1 = right): 0x8000|mode<<14|dir<<13|phase<<12|rate
+  unsigned short getSweepWord(int side) const {
+    bool e=side?sweepExpR:sweepExpL;
+    bool d=side?sweepDecR:sweepDecL;
+    bool n=side?sweepNegR:sweepNegL;
+    unsigned char r=side?sweepRateR:sweepRateL;
+    return 0x8000|(e?0x4000:0)|(d?0x2000:0)|(n?0x1000:0)|(r&127);
+  }
 
   unsigned short getADSR1() const {
     return (arExp?0x8000:0)|((ar&127)<<8)|((dr&15)<<4)|(sl&15);
@@ -1152,7 +1170,19 @@ struct DivInstrumentPS1 {
     srExp(false),
     rr(8),
     rrExp(false),
-    useEnv(true) {}
+    useEnv(true),
+    sweepL(false),
+    sweepR(false),
+    sweepExpL(false),
+    sweepExpR(false),
+    sweepDecL(false),
+    sweepDecR(false),
+    sweepNegL(false),
+    sweepNegR(false),
+    sweepRateL(0x40),
+    sweepRateR(0x40),
+    sweepStartL(0),
+    sweepStartR(0) {}
 };
 
 struct DivInstrumentPOD {

@@ -2857,6 +2857,10 @@ void DivEngine::registerSystems() {
     {},
     {
       {0x1d, {DIV_CMD_STD_NOISE_FREQ, _("1Dxx: Set noise frequency (00 to 3F; global, for voices with noise on)")}},
+      {0x20, {DIV_CMD_PS1_SWEEP_L, _("20xx: Sweep left volume, linear (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},
+      {0x21, {DIV_CMD_PS1_SWEEP_R, _("21xx: Sweep right volume, linear (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},
+      {0x22, {DIV_CMD_PS1_SWEEP_L_EXP, _("22xx: Sweep left volume, exponential (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},
+      {0x23, {DIV_CMD_PS1_SWEEP_R_EXP, _("23xx: Sweep right volume, exponential (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},
     }
   );
 
