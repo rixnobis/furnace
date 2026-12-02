@@ -407,8 +407,9 @@ void DivPlatformPS1::tick(bool sysTick) {
       chan[i].volumeChanged=false;
     }
     for (int side=0; side<2; side++) {
-      if (chan[i].sweepPending[side]) {
-        if (!isMuted[i]) voiceWrite(i,side?PS1_VOL_R:PS1_VOL_L,chan[i].sweepPending[side]);
+      // a sweep requested while muted stays pending and starts on unmute
+      if (chan[i].sweepPending[side] && !isMuted[i]) {
+        voiceWrite(i,side?PS1_VOL_R:PS1_VOL_L,chan[i].sweepPending[side]);
         chan[i].sweepPending[side]=0;
       }
     }

@@ -418,6 +418,7 @@ static int sweepArm(DivEngine& e, const char* wavPath) {
     int tick;
     DivCommand cmd;
   };
+  int muteOn=-1, muteOff=-1;
   auto render=[&](int ins, const std::vector<Step>& steps, size_t total, std::vector<short>& L, std::vector<short>& R) {
     L.assign(total,0); R.assign(total,0);
     DivPlatformPS1 p;
@@ -429,6 +430,8 @@ static int sweepArm(DivEngine& e, const char* wavPath) {
     int tick=0;
     while (pos<total) {
       for (const Step& st: steps) if (st.tick==tick) p.dispatch(st.cmd);
+      if (tick==muteOn) p.muteChannel(0,true);
+      if (tick==muteOff) p.muteChannel(0,false);
       p.tick(true);
       size_t n=std::min(tickLen,total-pos);
       short* bufs[2]={&L[pos],&R[pos]};
@@ -503,6 +506,13 @@ static int sweepArm(DivEngine& e, const char* wavPath) {
     e.song.compatFlags.volMacroLinger=linger;
     verdict("with a Volume macro between steps, the volume write still stops the sweep",fabs(tickRms(L,22)-tickRms(fL,22))<0.03*tickRms(fL,22) && fabs(tickRms(L,28)-tickRms(L,22))<0.03*tickRms(L,22));
   }
+
+  // a sweep requested while the channel is muted starts when it is unmuted
+  muteOn=5; muteOff=14;
+  render(insFlat,{{10,DivCommand(DIV_CMD_PS1_SWEEP_L,0,0x80|SWEEP_FAST)}},total,L,R);
+  muteOn=muteOff=-1;
+  verdict("muted channel is silent",tickRms(L,12)<0.01*tickRms(fL,12));
+  verdict("sweep queued during the mute runs after unmute (L falls, R stays full)",tickRms(L,16)>0 && tickRms(L,22)<0.9*tickRms(L,16) && fabs(tickRms(R,22)-tickRms(fR,22))<0.03*tickRms(fR,22));
 
   // the right side, exponential, 22xx/23xx: moves R, not L
   render(insFlat,{{10,DivCommand(DIV_CMD_PS1_SWEEP_R_EXP,0,0x80|SWEEP_FAST)}},total,L,R);
