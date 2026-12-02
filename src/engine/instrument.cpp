@@ -1798,9 +1798,10 @@ void DivInstrument::writeFeaturePS(SafeWriter* w) {
   // flag byte: bits 0-2 (reverb/noise/pitch mod before version 3) are always 0 now;
   // bit 3 = envelope off (version 2).
   w->writeC(ps1.useEnv?0:8);
-  // version 4: sweep words (0 = off) and the fixed start levels
-  w->writeS(ps1.sweepL?ps1.getSweepWord(0):0);
-  w->writeS(ps1.sweepR?ps1.getSweepWord(1):0);
+  // version 4: sweep words (bit 15 = on; the mode, direction, phase and rate bits are kept for
+  // a side that is off) and the fixed start levels
+  w->writeS(ps1.getSweepWord(0)&(ps1.sweepL?0xffff:0x7fff));
+  w->writeS(ps1.getSweepWord(1)&(ps1.sweepR?0xffff:0x7fff));
   w->writeC(ps1.sweepStartL);
   w->writeC(ps1.sweepStartR);
 
@@ -3511,7 +3512,6 @@ void DivInstrument::readFeaturePS(SafeReader& reader, short version) {
       unsigned short w=reader.readS();
       bool on=w&0x8000;
       (i?ps1.sweepR:ps1.sweepL)=on;
-      if (!on) continue;
       (i?ps1.sweepExpR:ps1.sweepExpL)=w&0x4000;
       (i?ps1.sweepDecR:ps1.sweepDecL)=w&0x2000;
       (i?ps1.sweepNegR:ps1.sweepNegL)=w&0x1000;

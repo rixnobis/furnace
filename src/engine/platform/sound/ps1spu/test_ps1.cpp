@@ -116,7 +116,8 @@ static int fmtArm() {
   a.ps1.sr=77; a.ps1.srDec=true; a.ps1.srExp=true; a.ps1.rr=21; a.ps1.rrExp=true;
   a.std.ex1Macro.len=1; a.std.ex1Macro.val[0]=PS1_SPECIAL_REVERB|PS1_SPECIAL_PMOD; a.ps1.useEnv=false;
   a.ps1.sweepL=true; a.ps1.sweepExpL=true; a.ps1.sweepDecL=false; a.ps1.sweepNegL=true; a.ps1.sweepRateL=0x2a; a.ps1.sweepStartL=33;
-  a.ps1.sweepR=true; a.ps1.sweepExpR=false; a.ps1.sweepDecR=true; a.ps1.sweepNegR=false; a.ps1.sweepRateR=0x55; a.ps1.sweepStartR=100;
+  // the right side is off but configured: its settings must survive the round trip
+  a.ps1.sweepR=false; a.ps1.sweepExpR=false; a.ps1.sweepDecR=true; a.ps1.sweepNegR=false; a.ps1.sweepRateR=0x55; a.ps1.sweepStartR=100;
   printf("in-memory DIV_INS_PS1=%d ADSR1=%04x ADSR2=%04x\n",(int)DIV_INS_PS1,a.ps1.getADSR1(),a.ps1.getADSR2());
 
   SafeWriter w;
@@ -194,7 +195,7 @@ static int fmtArm() {
   // the L word (rate bit 0): the round trip must notice
   {
     bool pos=buf[psOff+4]==4 && (buf[psOff+10]|(buf[psOff+11]<<8))==a.ps1.getSweepWord(0) &&
-      (buf[psOff+12]|(buf[psOff+13]<<8))==a.ps1.getSweepWord(1) && buf[psOff+14]==33 && buf[psOff+15]==100;
+      (buf[psOff+12]|(buf[psOff+13]<<8))==(a.ps1.getSweepWord(1)&0x7fff) && buf[psOff+14]==33 && buf[psOff+15]==100;
     printf("v4 sweep payload: words %04x %04x starts %d %d: %s\n",buf[psOff+10]|(buf[psOff+11]<<8),buf[psOff+12]|(buf[psOff+13]<<8),buf[psOff+14],buf[psOff+15],pos?"OK":"FAIL");
     std::vector<unsigned char> sb(buf,buf+len);
     sb[psOff+10]^=0x01;
@@ -487,6 +488,21 @@ static int sweepArm(DivEngine& e, const char* wavPath) {
   // a volume write equal to the current volume (127) still ends the sweep
   render(insFlat,{{10,DivCommand(DIV_CMD_PS1_SWEEP_L,0,0x80|SWEEP_FAST)},{20,DivCommand(DIV_CMD_VOLUME,0,127)}},total,L,R);
   verdict("volume write of the unchanged level at tick 20 stops the sweep (L back to full)",fabs(tickRms(L,22)-tickRms(fL,22))<0.03*tickRms(fL,22) && fabs(tickRms(L,28)-tickRms(L,22))<0.03*tickRms(L,22));
+  // the same with a slow looping Volume macro (speed 16, no linger): between its steps it stays
+  // active (has) without a new value (had)
+  {
+    int insMac=addPS1Ins(e,ss,false,false,false);
+    DivInstrumentMacro& vm=e.song.ins[insMac]->std.volMacro;
+    vm.len=2; vm.val[0]=127; vm.val[1]=127; vm.loop=0; vm.speed=16;
+    // macro steps land on ticks 0, 16, 32: the sweep starts after the tick 16 step, the volume
+    // write comes at tick 20, and ticks 22-28 are read before the step at 32
+    // without linger (a song compatibility flag) the macro reports no value between steps
+    bool linger=e.song.compatFlags.volMacroLinger;
+    e.song.compatFlags.volMacroLinger=false;
+    render(insMac,{{17,DivCommand(DIV_CMD_PS1_SWEEP_L,0,0x80|SWEEP_FAST)},{20,DivCommand(DIV_CMD_VOLUME,0,127)}},total,L,R);
+    e.song.compatFlags.volMacroLinger=linger;
+    verdict("with a Volume macro between steps, the volume write still stops the sweep",fabs(tickRms(L,22)-tickRms(fL,22))<0.03*tickRms(fL,22) && fabs(tickRms(L,28)-tickRms(L,22))<0.03*tickRms(L,22));
+  }
 
   // the right side, exponential, 22xx/23xx: moves R, not L
   render(insFlat,{{10,DivCommand(DIV_CMD_PS1_SWEEP_R_EXP,0,0x80|SWEEP_FAST)}},total,L,R);

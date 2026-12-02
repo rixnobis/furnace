@@ -512,6 +512,9 @@ int DivPlatformPS1::dispatch(DivCommand c) {
         if (!chan[c.chan].std.vol.has) {
           chan[c.chan].outVol=c.value;
           chan[c.chan].volumeChanged=true;
+        } else if (sweeping) {
+          // between Volume macro steps: rewrite the macro-scaled level now
+          chan[c.chan].volumeChanged=true;
         }
       }
       break;
