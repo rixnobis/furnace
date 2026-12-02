@@ -505,6 +505,13 @@ static int sweepArm(DivEngine& e, const char* wavPath) {
     render(insMac,{{17,DivCommand(DIV_CMD_PS1_SWEEP_L,0,0x80|SWEEP_FAST)},{20,DivCommand(DIV_CMD_VOLUME,0,127)}},total,L,R);
     e.song.compatFlags.volMacroLinger=linger;
     verdict("with a Volume macro between steps, the volume write still stops the sweep",fabs(tickRms(L,22)-tickRms(fL,22))<0.03*tickRms(fL,22) && fabs(tickRms(L,28)-tickRms(L,22))<0.03*tickRms(L,22));
+    // a different level written between macro steps lands at once, scaled by the macro
+    e.song.compatFlags.volMacroLinger=false;
+    render(insMac,{{17,DivCommand(DIV_CMD_PS1_SWEEP_L,0,0x80|SWEEP_FAST)},{20,DivCommand(DIV_CMD_VOLUME,0,64)}},total,L,R);
+    e.song.compatFlags.volMacroLinger=linger;
+    double r64=tickRms(L,22)/tickRms(fL,22);
+    printf("volume 64 between macro steps: L/flat %.3f (want %.3f)\n",r64,64.0/127.0);
+    verdict("with a Volume macro between steps, a volume write of 64 stops the sweep at 64",fabs(r64-64.0/127.0)<0.03 && fabs(tickRms(L,28)-tickRms(L,22))<0.03*tickRms(L,22));
   }
 
   // a sweep requested while the channel is muted starts when it is unmuted
