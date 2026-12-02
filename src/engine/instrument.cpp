@@ -3478,6 +3478,9 @@ void DivInstrument::readFeaturePS(SafeReader& reader, short version) {
         int bits=((flags&1)?PS1_SPECIAL_REVERB:0)|((flags&2)?PS1_SPECIAL_NOISE:0)|((flags&4)?PS1_SPECIAL_PMOD:0);
         if (std.ex1Macro.len>0) logW("PS1 instrument: unused ex1 macro from before the Special macro replaced");
         std.ex1Macro=DivInstrumentMacro(DIV_MACRO_EX1);
+        // nor duty, now the Noise Freq macro, which would rewrite the shared noise clock
+        if (std.dutyMacro.len>0) logW("PS1 instrument: unused duty macro from before the Noise Freq macro dropped");
+        std.dutyMacro=DivInstrumentMacro(DIV_MACRO_DUTY);
         if (bits) {
           std.ex1Macro.len=1;
           std.ex1Macro.val[0]=bits;

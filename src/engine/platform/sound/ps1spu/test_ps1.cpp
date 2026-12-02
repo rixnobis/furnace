@@ -238,6 +238,7 @@ static int fmtArm() {
     DivInstrument m;
     m.type=DIV_INS_PS1;
     m.std.ex1Macro.len=2; m.std.ex1Macro.val[0]=5; m.std.ex1Macro.val[1]=3;
+    m.std.dutyMacro.len=1; m.std.dutyMacro.val[0]=7;
     SafeWriter mw;
     mw.init();
     m.putInsData2(&mw,false);
@@ -266,6 +267,10 @@ static int fmtArm() {
       bool okc=r.std.ex1Macro.len==t.wantLen && (t.wantLen==0 || r.std.ex1Macro.val[0]==t.wantVal);
       printf("  leftover ex1 [5,3], ps v%d flags %02x -> Special len %d val %d (want len %d val %d): %s\n",t.ver,t.flags,r.std.ex1Macro.len,r.std.ex1Macro.len?r.std.ex1Macro.val[0]:0,t.wantLen,t.wantVal,okc?"OK":"FAIL");
       if (!okc) migOK=false;
+      int wantDuty=(t.ver>=3)?1:0;
+      bool okd=r.std.dutyMacro.len==wantDuty;
+      printf("  leftover duty [7], ps v%d -> Noise Freq len %d (want %d): %s\n",t.ver,r.std.dutyMacro.len,wantDuty,okd?"OK":"FAIL");
+      if (!okd) migOK=false;
     }
   }
   printf("migration: %s\n",migOK?"OK":"FAIL");
