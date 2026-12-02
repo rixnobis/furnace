@@ -3380,7 +3380,8 @@ bool FurnaceGUI::drawSysConf(int chan, int sysPos, DivSystem type, DivConfig& fl
       altered=true;
     }
     if (type==DIV_SYSTEM_PS1) {
-      int ps1Clock=(customClock>=MIN_CUSTOM_CLOCK)?customClock:(int)(PS1SPUBridge::RATE*768);
+      // the same bounds the platform applies (CHECK_CUSTOM_CLOCK); a loaded file may hold any value
+      int ps1Clock=(customClock>0)?CLAMP(customClock,MIN_CUSTOM_CLOCK,MAX_CUSTOM_CLOCK):(int)(PS1SPUBridge::RATE*768);
       ImGui::TextWrapped(_("system clock %d Hz, SPU output %d Hz (clock / 768)"),ps1Clock,ps1Clock/768);
     }
     ImGui::Unindent();
