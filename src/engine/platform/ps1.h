@@ -30,23 +30,56 @@
 // Special macro (ex1, PS1_SPECIAL_* bits) as the exports see it: the bits a note can ever
 // have (OR over the values), whether they stay the same for the whole note (no macro, or one
 // value with no delay, or every value equal), and the bits from the first macro tick.
+// a sequence is read from its values; an ADSR or LFO macro holds generator parameters in
+// val[], so it is run through the macro interpreter for a held note instead.
+static inline void ps1SpecialTrace(const DivInstrument* ins, int& any, int& first, bool& same) {
+  const DivInstrumentMacro& m=ins->std.ex1Macro;
+  any=0; first=0; same=true;
+  if (m.len==0) return;
+  if (((m.open>>1)&3)==0) {
+    // the first value plays on the note's first tick; a macro delay only holds it longer
+    first=m.val[0]&7;
+    for (int i=0; i<m.len; i++) {
+      any|=m.val[i]&7;
+      if ((m.val[i]&7)!=first) same=false;
+    }
+    return;
+  }
+  DivInstrumentMacro src=m;
+  DivMacroStruct st(DIV_MACRO_EX1);
+  st.init();
+  st.prepare(src,NULL);
+  bool seen=false;
+  for (int t=0; t<1024 && st.has; t++) {
+    st.doMacro(src,false,true);
+    if (!st.had) continue;
+    int v=st.val&7;
+    if (!seen) {
+      first=v;
+      seen=true;
+    } else if (v!=first) {
+      same=false;
+    }
+    any|=v;
+  }
+}
 static inline int ps1SpecialAny(const DivInstrument* ins) {
-  int r=0;
-  for (int i=0; i<ins->std.ex1Macro.len; i++) r|=ins->std.ex1Macro.val[i];
-  return r&7;
+  int any, first;
+  bool same;
+  ps1SpecialTrace(ins,any,first,same);
+  return any;
 }
 static inline int ps1SpecialFirst(const DivInstrument* ins) {
-  const DivInstrumentMacro& m=ins->std.ex1Macro;
-  // the first value plays on the note's first tick; a macro delay only holds it longer
-  return (m.len>0)?(m.val[0]&7):0;
+  int any, first;
+  bool same;
+  ps1SpecialTrace(ins,any,first,same);
+  return first;
 }
 static inline bool ps1SpecialStatic(const DivInstrument* ins) {
-  const DivInstrumentMacro& m=ins->std.ex1Macro;
-  if (m.len==0) return true;
-  for (int i=1; i<m.len; i++) {
-    if ((m.val[i]&7)!=(m.val[0]&7)) return false;
-  }
-  return true;
+  int any, first;
+  bool same;
+  ps1SpecialTrace(ins,any,first,same);
+  return same;
 }
 
 // Sony PlayStation SPU, emulated by the pcsx-redux core (sound/ps1spu).

@@ -708,6 +708,21 @@ static int specialArm(DivEngine& e, const char* wavPath) {
     if (noiseClock(p)!=PS1_NOISE_DEFAULT) ok=false;
     p.quit();
   }
+  // an LFO-mode Special macro (square, bottom 0, top 4, speed 0, phase 512) emits 4 on every
+  // tick: the exports must read what it emits, not its parameters in val[]
+  {
+    DivInstrument li;
+    li.type=DIV_INS_PS1;
+    DivInstrumentMacro& m=li.std.ex1Macro;
+    m.open=2<<1; m.len=16;
+    m.val[0]=0; m.val[1]=4; m.val[11]=0; m.val[12]=2; m.val[13]=512;
+    int a=ps1SpecialAny(&li), f=ps1SpecialFirst(&li);
+    bool st=ps1SpecialStatic(&li);
+    printf("LFO square Special: any %d first %d static %d (want 4 4 1)\n",a,f,st?1:0);
+    bool lok=(a==4 && f==4 && st);
+    printf("LFO-mode Special macro exports what it emits: %s\n",lok?"OK":"FAIL");
+    if (!lok) ok=false;
+  }
   printf("special arm: %s\n",ok?"OK":"FAIL");
   return ok?0:1;
 }
