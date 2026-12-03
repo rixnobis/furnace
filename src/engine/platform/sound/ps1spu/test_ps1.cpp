@@ -1699,9 +1699,12 @@ static int xmRelArm(const char* songPath) {
     return got;
   };
   e.song.compatFlags.newInsTriggersInPorta=true;
+  e.setRepeatPattern(true);
   std::vector<unsigned char> y;
   bool ok=run(y);
   check("xmp export",ok);
+  check("the analysis pass leaves pattern repeat as it found it",e.getRepeatPattern());
+  e.setRepeatPattern(false);
   if (!ok) { fflush(stdout); _exit(1); }
   check("instrument-only row: release of an OFF note stays keyed on",cell(y,0,2).first==0);
   check("instrument-only row: release of an ON note keys off",cell(y,0,5).first==97);

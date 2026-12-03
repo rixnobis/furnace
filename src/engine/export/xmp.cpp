@@ -199,6 +199,7 @@ void DivExportXMP::run() {
   {
     std::vector<DivPlatformPS1::ReleaseEvent> log;
     e->stop();
+    bool oldRepeatPattern=e->repeatPattern;
     e->repeatPattern=false;
     e->setOrder(0);
     e->synchronizedSoft([&]() {
@@ -209,18 +210,22 @@ void DivExportXMP::run() {
       e->remainingLoops=-1;
       e->playSub(false);
       ps1->releaseLog=&log;
+      // an analysis pass: no MIDI out, no status output, no low-latency tick splitting
+      e->skipping=true;
       int wraps=0;
       for (int t=0; t<(1<<22) && !mustAbort; t++) {
-        bool wrapped=e->nextTick();
+        bool wrapped=e->nextTick(false,true);
         if (!e->playing) break;
         if (wrapped && ++wraps>=2) break;
       }
       ps1->releaseLog=NULL;
+      e->skipping=false;
       e->remainingLoops=-1;
       e->playing=false;
       e->freelance=false;
       e->extValuePresent=false;
     });
+    e->repeatPattern=oldRepeatPattern;
     for (const DivPlatformPS1::ReleaseEvent& ev: log) {
       if (ev.chan<0 || ev.chan>=chans || ev.order<0 || ev.row<0 || ev.row>=256) continue;
       relMode[(ev.order*256+ev.row)*24+ev.chan]|=ev.useEnv?1:2;
