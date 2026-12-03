@@ -1,4 +1,4 @@
-pcsx-redux f2bc1c2eff125055aa6a4234f630800395b182a8
+pcsx-redux 2b1c987238efe71d796abfc2b821116143a145ea
 spu/ = src/spu: adpcm adsr dma externals gauss interface interpolation noise overlay registers reverb samplepitch spu types volume xa
 supportpsx/ = src/supportpsx: adpcm fundamental rootkey sf2 spusample stb-vorbis
 Copied verbatim at that commit. Left out: cfg debug freeze (reset() included) sdlaudio settings playbacklua (stubs/impl_stubs.cc defines the impl members from cfg/debug/freeze as no-ops, except clearScopeChunk, copied from debug.cc because bridge.cpp reads the voice scope).

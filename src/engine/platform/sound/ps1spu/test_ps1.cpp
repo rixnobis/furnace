@@ -2016,6 +2016,45 @@ static int oscArm(DivEngine& e) {
     printf("mix with vs without voice output: %s -> %s\n",same?"identical":"DIFFERENT",same?"PASS":"FAIL");
     if (!same) fails++;
   }
+  // bridge: a pitch-mod source is heard through its own volume, so it traces in its own scope.
+  // PMON bit 4 makes voice 4 the target and voice 3 its source; both play the sine at full volume.
+  {
+    PS1SPUBridge b;
+    const int n=28*64;
+    std::vector<short> pcm(n);
+    for (int i=0; i<n; i++) pcm[i]=(short)round(16000.0*sin(2.0*M_PI*i/44.1));
+    std::vector<unsigned char> adpcm(PS1SPUBridge::encodedSize(n));
+    size_t bytes=PS1SPUBridge::encodeADPCM(pcm.data(),n,0,n,adpcm.data(),adpcm.size());
+    b.writeRAM(0x1000,adpcm.data(),bytes);
+    for (int v=3; v<5; v++) {
+      unsigned base=0xc00+v*16;
+      b.writeReg(base+0,0x3fff);
+      b.writeReg(base+2,0x3fff);
+      b.writeReg(base+4,0x1000);
+      b.writeReg(base+6,0x1000>>3);
+      b.writeReg(base+8,0x000f);
+      b.writeReg(base+10,0x0000);
+    }
+    b.writeReg(0xd90,0x0010);
+    b.writeReg(0xd88,0x0018);
+    const size_t frames=44100/10;
+    std::vector<short> L(frames), R(frames);
+    std::vector<std::vector<short>> voice(PS1SPUBridge::VOICES,std::vector<short>(frames,0x5555));
+    short* vp[PS1SPUBridge::VOICES];
+    for (int v=0; v<PS1SPUBridge::VOICES; v++) vp[v]=voice[v].data();
+    b.render(L.data(),R.data(),frames,vp);
+    for (int v=3; v<5; v++) {
+      int nz=0, peak=0;
+      for (size_t i=0; i<frames; i++) {
+        if (voice[v][i]!=0) nz++;
+        int m=voice[v][i]<0?-voice[v][i]:voice[v][i];
+        if (m>peak) peak=m;
+      }
+      bool ok=nz>(int)frames/2;
+      printf("bridge pitch-mod voice %d (%s): nonzero=%d/%u peak=%d -> %s\n",v,v==3?"source":"target",nz,(unsigned)frames,peak,ok?"PASS":"FAIL");
+      if (!ok) fails++;
+    }
+  }
   // platform: channel 0 plays, channel 1 idle; read their osc buffers.
   {
     DivSample* s=newSample(44100,44100);
