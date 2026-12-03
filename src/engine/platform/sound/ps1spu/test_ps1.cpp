@@ -1608,6 +1608,103 @@ static DivROMExport* runExport(DivEngine& e, DivROMExportOptions which, std::vec
   return ex;
 }
 
+// Envelope-off releases in the xmplayer export. The platform latches the instrument's envelope
+// mode at note-on, and a release on a voice whose envelope is off leaves it keyed on, so such a
+// release must not export as a key off. Covers instrument-only rows, FCxx, a jump that skips an
+// order holding a note, and the null note-on of an instrument change under portamento.
+static int xmRelArm(const char* songPath) {
+  std::vector<unsigned char> song;
+  if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
+  DivEngine e;
+  e.preInit(true);
+  e.setAudio(DIV_AUDIO_DUMMY);
+  if (!e.init()) return 1;
+  unsigned char* b=new unsigned char[song.size()];
+  memcpy(b,song.data(),song.size());
+  if (!e.load(b,song.size(),songPath)) { printf("load failed\n"); return 1; }
+  int smp=e.song.ins[0]->amiga.initSample;
+  int ON=addPS1Ins(e,smp,false,false,false), OFF=addPS1Ins(e,smp,false,false,false);
+  e.song.ins[ON]->ps1.useEnv=true;
+  e.song.ins[OFF]->ps1.useEnv=false;
+  DivSubSong* sub=e.curSubSong;
+  int chans=e.getTotalChannelCount();
+  const int P[4]={200,201,202,203}, Z=210;
+  sub->patLen=32;
+  sub->ordersLen=4;
+  for (int c=0; c<chans; c++) for (int o=0; o<4; o++) sub->orders.ord[c][o]=(c==0)?P[o]:Z;
+  sub->pat[0].effectCols=MAX(1,sub->pat[0].effectCols);
+  for (int c=0; c<chans; c++) sub->pat[c].getPattern(Z,true);
+  DivPattern* p[4];
+  for (int o=0; o<4; o++) {
+    p[o]=sub->pat[0].getPattern(P[o],true);
+    for (int r=0; r<DIV_MAX_ROWS; r++) for (int k=0; k<DIV_MAX_COLS; k++) p[o]->newData[r][k]=-1;
+  }
+  auto note=[&](int o, int r, int ins) { p[o]->newData[r][DIV_PAT_NOTE]=120; p[o]->newData[r][DIV_PAT_INS]=ins; };
+  auto fx=[&](int o, int r, int f, int v) { p[o]->newData[r][DIV_PAT_FX(0)]=f; p[o]->newData[r][DIV_PAT_FXVAL(0)]=v; };
+  // order 0: instrument-only rows do not relatch
+  note(0,0,OFF); p[0]->newData[1][DIV_PAT_INS]=ON; p[0]->newData[2][DIV_PAT_NOTE]=DIV_NOTE_REL;
+  note(0,3,ON); p[0]->newData[4][DIV_PAT_INS]=OFF; p[0]->newData[5][DIV_PAT_NOTE]=DIV_MACRO_REL;
+  // FCxx follows the same rule
+  note(0,6,OFF); fx(0,7,0xfc,2);
+  note(0,8,ON); fx(0,9,0xfc,2);
+  // portamento: the instrument change's null note-on latches the new mode
+  note(0,10,ON); fx(0,11,0x03,0x10); p[0]->newData[11][DIV_PAT_INS]=OFF; p[0]->newData[12][DIV_PAT_NOTE]=DIV_NOTE_REL;
+  fx(0,13,0x03,0);
+  // a jump over order 1: order 2 is entered with order 0's OFF note, never order 1's ON note
+  note(0,14,OFF); fx(0,15,0x0b,2);
+  note(1,0,ON);
+  p[2]->newData[0][DIV_PAT_NOTE]=DIV_NOTE_REL;
+  // a hard note off always keys off
+  note(3,0,OFF); p[3]->newData[1][DIV_PAT_NOTE]=DIV_NOTE_OFF;
+  int fails=0;
+  auto check=[&](const char* what, bool cond) { printf("%s: %s\n",what,cond?"OK":"FAIL"); if (!cond) fails++; };
+  auto run=[&](std::vector<unsigned char>& y)->bool {
+    DivROMExport* ex=runExport(e,DIV_ROM_XMP_PS1,y,"out.xmp");
+    int cells, levels;
+    String why;
+    return ex!=NULL && y.size()>72 && xmpWalk(y,cells,levels,why);
+  };
+  // channel 0 of order o, row r: {note, fx}
+  auto cell=[&](const std::vector<unsigned char>& y, int o, int r)->std::pair<int,int> {
+    auto v16=[&](size_t q)->unsigned { return y[q]|(y[q+1]<<8); };
+    auto v32=[&](size_t q)->unsigned { return v16(q)|(v16(q+2)<<16); };
+    unsigned yChans=y[8], ordOff=v32(28), patOff=v32(32);
+    unsigned pi=y[ordOff+o];
+    size_t q=v32(patOff+pi*8);
+    std::pair<int,int> got(-1,-1);
+    for (int n=0; n<=r*(int)yChans; n++) {
+      unsigned char m=y[q++];
+      int nt=0, f=0;
+      if (m&1) nt=y[q++];
+      if (m&2) q++;
+      if (m&4) q++;
+      if (m&8) f=y[q++];
+      if (m&16) q++;
+      if (m&32) q+=3;
+      if (n==r*(int)yChans) got=std::make_pair(nt,f);
+    }
+    return got;
+  };
+  e.song.compatFlags.newInsTriggersInPorta=true;
+  std::vector<unsigned char> y;
+  bool ok=run(y);
+  check("xmp export",ok);
+  if (!ok) { fflush(stdout); _exit(1); }
+  check("instrument-only row: release of an OFF note stays keyed on",cell(y,0,2).first==0);
+  check("instrument-only row: release of an ON note keys off",cell(y,0,5).first==97);
+  check("FC on an OFF note is dropped",cell(y,0,7).second==0);
+  check("FC on an ON note is key off (14)",cell(y,0,9).second==0x14);
+  check("portamento instrument change latches OFF",cell(y,0,12).first==0);
+  check("jump: order 2 release follows order 0's OFF note",cell(y,2,0).first==0);
+  check("hard note off keys off",cell(y,3,1).first==97);
+  e.song.compatFlags.newInsTriggersInPorta=false;
+  ok=run(y);
+  check("portamento without the null note-on keeps ON",ok && cell(y,0,12).first==97);
+  printf("xmrel: %s\n",fails?"FAIL":"PASS");
+  fflush(stdout);
+  _exit(fails?1:0);
+}
+
 static int xmEdgeArm(const char* songPath) {
   std::vector<unsigned char> song;
   if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
@@ -1816,6 +1913,7 @@ int main(int argc, char** argv) {
   }
   if (strcmp(mode,"xmp")==0) return xmpArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"xmedge")==0) return xmEdgeArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
+  if (strcmp(mode,"xmrel")==0) return xmRelArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
   if (strcmp(mode,"reverb")==0 || strcmp(mode,"noise")==0 || strcmp(mode,"pmod")==0 || strcmp(mode,"special")==0 || strcmp(mode,"sweep")==0 || strcmp(mode,"hints")==0) {

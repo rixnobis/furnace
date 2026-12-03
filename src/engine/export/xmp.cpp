@@ -29,6 +29,7 @@
 #include <fmt/printf.h>
 #include <math.h>
 #include <map>
+#include <set>
 #include <vector>
 
 namespace {
@@ -62,7 +63,7 @@ const char* lossNames[L_MAX]={
   "jumps (the target order is converted with the channel state of the order listed before it)",
   "instruments whose Special macro changes during a note (its first value is exported)",
   "instruments with a Noise Freq macro (not exported; the noise clock comes from 1Dxx only)",
-  "instruments with the envelope off (a macro release keeps the voice on in Furnace; exported as a key off)",
+  "releases whose envelope mode depends on the path to them (exported as a key off)",
   "volume sweep (instruments with a sweep or Sweep macro, 20xx-23xx effects; not exported)",
 };
 
@@ -149,7 +150,6 @@ void DivExportXMP::run() {
     if (hasMacros(ins)) loss[L_MACROS]++;
     if (!ps1SpecialStatic(ins)) loss[L_SPECIAL]++;
     if (ins->std.dutyMacro.len) loss[L_NOISE_MACRO]++;
-    if (ins->type==DIV_INS_PS1 && !ins->ps1.useEnv) loss[L_ENV_OFF_REL]++;
     if (ps1SweepUsed(ins)) loss[L_SWEEP]++;
     std::map<int,int> local;
     for (int n=0; n<96; n++) {
@@ -189,6 +189,84 @@ void DivExportXMP::run() {
     if (ps1SpecialAny(e->song.ins[i])&PS1_SPECIAL_NOISE) anyNoise=true;
   }
   if (!anyNoise) noiseInit=0;
+
+  // A release on a voice whose envelope is off leaves it keyed on (the platform latches the
+  // instrument's envelope mode at note-on), so such a release is not exported as a key off.
+  // Which note-on a release belongs to depends on the path playback takes through the orders, so
+  // walk that path, jumps included, and record at every release (macro release, FCxx) which
+  // modes reach it. Bit 0: envelope on, bit 1: envelope off.
+  std::map<int,int> relMode; // (order*256+row)*24+channel
+  {
+    struct ChState {
+      int ins=-1;
+      bool useEnv=true;
+      bool porta=false;
+      bool operator<(const ChState& o) const {
+        if (ins!=o.ins) return ins<o.ins;
+        if (useEnv!=o.useEnv) return useEnv<o.useEnv;
+        return porta<o.porta;
+      }
+    };
+    auto envOf=[&](int ins) {
+      if (ins<0 || ins>=e->song.insLen) return true;
+      DivInstrument* i=e->song.ins[ins];
+      return i->type!=DIV_INS_PS1 || i->ps1.useEnv;
+    };
+    std::set<std::pair<std::pair<int,int>,std::vector<ChState>>> seen;
+    std::vector<std::pair<std::pair<int,int>,std::vector<ChState>>> todo;
+    todo.push_back(std::make_pair(std::make_pair(0,0),std::vector<ChState>(chans)));
+    int budget=1<<20;
+    while (!todo.empty() && budget>0) {
+      auto entry=todo.back();
+      todo.pop_back();
+      if (entry.first.first>=sub->ordersLen) continue;
+      if (!seen.insert(entry).second) continue;
+      int o=entry.first.first;
+      std::vector<ChState> st=entry.second;
+      int nextOrder=-1, nextRow=-1;
+      for (int r=entry.first.second; r<patLen && nextOrder<0 && budget>0; r++, budget--) {
+        int jumpOrder=-1, breakRow=-1;
+        for (int c=0; c<chans; c++) {
+          DivPattern* pat=sub->pat[c].getPattern(sub->orders.ord[c][o],false);
+          short* d=pat->newData[r];
+          int note=d[DIV_PAT_NOTE];
+          bool insChanged=false, portaHere=false, release=false;
+          if (d[DIV_PAT_INS]>=0 && d[DIV_PAT_INS]!=st[c].ins) {
+            st[c].ins=d[DIV_PAT_INS];
+            insChanged=true;
+          }
+          for (int k=0; k<sub->pat[c].effectCols; k++) {
+            int fx=d[DIV_PAT_FX(k)], fv=d[DIV_PAT_FXVAL(k)];
+            if (fx<0) continue;
+            if (fv<0) fv=0;
+            if (fx==0x03) { st[c].porta=(fv>0); portaHere=true; }
+            if (fx==0xe1 || fx==0xe2) portaHere=true;
+            if (fx==0xfc) release=true;
+            if (fx==0x0b) jumpOrder=fv;
+            if (fx==0x0d) breakRow=fv;
+          }
+          bool porta=st[c].porta || portaHere;
+          if (note>=0 && note<180 && !porta) {
+            st[c].useEnv=envOf(st[c].ins);
+          } else if (insChanged && porta && e->song.compatFlags.newInsTriggersInPorta) {
+            // the instrument change sends a null note-on, which latches the new mode
+            st[c].useEnv=envOf(st[c].ins);
+          }
+          if (note==DIV_NOTE_REL || note==DIV_MACRO_REL) release=true;
+          if (release) relMode[(o*256+r)*24+c]|=st[c].useEnv?1:2;
+        }
+        if (jumpOrder>=0 || breakRow>=0) {
+          nextOrder=(jumpOrder>=0)?jumpOrder:o+1;
+          nextRow=(breakRow>=0 && breakRow<patLen)?breakRow:0;
+        }
+      }
+      if (nextOrder<0) { nextOrder=o+1; nextRow=0; }
+      // the end of the song loops to the first order
+      if (nextOrder>=sub->ordersLen) nextOrder=0;
+      todo.push_back(std::make_pair(std::make_pair(nextOrder,nextRow),st));
+    }
+  }
+
   for (int o=0; o<sub->ordersLen; o++) {
     if (mustAbort) {
       logAppend("aborted");
@@ -205,7 +283,16 @@ void DivExportXMP::run() {
         short* d=pat->newData[r];
         int note=d[DIV_PAT_NOTE];
         bool newNote=false;
-        if (note==DIV_NOTE_OFF || note==DIV_NOTE_REL || note==DIV_MACRO_REL) {
+        int rel=0;
+        {
+          auto rm=relMode.find((o*256+r)*24+c);
+          if (rm!=relMode.end()) rel=rm->second;
+        }
+        // 2: every path reaches this release with the envelope off, so the voice stays keyed on
+        if (rel==3) loss[L_ENV_OFF_REL]++;
+        if (note==DIV_NOTE_REL || note==DIV_MACRO_REL) {
+          if (rel!=2) cell.note=97;
+        } else if (note==DIV_NOTE_OFF) {
           cell.note=97;
         } else if (note>=0 && note<180) {
           int xn=note-60+1;
@@ -224,7 +311,7 @@ void DivExportXMP::run() {
             case 0x80: chPanL[c]=MIN(255,(255-fv)*2); chPanR[c]=MIN(255,fv*2); break;
             case 0x81: chPanL[c]=fv; break;
             case 0x82: chPanR[c]=fv; break;
-            case 0xfc: keyOff=fv; break;
+            case 0xfc: if (rel!=2) keyOff=fv; break;
             case 0x1d: noise=fv&63; break;
             case 0x0f:
               // Furnace ignores 0F00; F20 and up would be read as BPM
