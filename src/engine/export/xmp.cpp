@@ -210,16 +210,25 @@ void DivExportXMP::run() {
       e->remainingLoops=-1;
       e->playSub(false);
       ps1->releaseLog=&log;
-      // an analysis pass: no MIDI out, no status output, no low-latency tick splitting
+      // an analysis pass: no MIDI out, no status output, no low-latency tick splitting. The
+      // MIDI output is detached for the whole pass because the loop-point seek inside nextTick()
+      // clears `skipping` before it plays the row it seeks to.
+      TAMidiOut* midiOut=NULL;
+      if (e->output!=NULL) {
+        midiOut=e->output->midiOut;
+        e->output->midiOut=NULL;
+      }
       e->skipping=true;
       int wraps=0;
       for (int t=0; t<(1<<22) && !mustAbort; t++) {
         bool wrapped=e->nextTick(false,true);
+        e->skipping=true;
         if (!e->playing) break;
         if (wrapped && ++wraps>=2) break;
       }
       ps1->releaseLog=NULL;
       e->skipping=false;
+      if (e->output!=NULL) e->output->midiOut=midiOut;
       e->remainingLoops=-1;
       e->playing=false;
       e->freelance=false;
