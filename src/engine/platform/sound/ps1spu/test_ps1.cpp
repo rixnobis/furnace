@@ -1628,14 +1628,14 @@ static int xmRelArm(const char* songPath) {
   e.song.ins[OFF]->ps1.useEnv=false;
   DivSubSong* sub=e.curSubSong;
   int chans=e.getTotalChannelCount();
-  const int P[4]={200,201,202,203}, Z=210;
+  const int P[5]={200,201,202,203,204}, Z=210;
   sub->patLen=32;
-  sub->ordersLen=4;
-  for (int c=0; c<chans; c++) for (int o=0; o<4; o++) sub->orders.ord[c][o]=(c==0)?P[o]:Z;
+  sub->ordersLen=5;
+  for (int c=0; c<chans; c++) for (int o=0; o<5; o++) sub->orders.ord[c][o]=(c==0)?P[o]:Z;
   sub->pat[0].effectCols=MAX(1,sub->pat[0].effectCols);
   for (int c=0; c<chans; c++) sub->pat[c].getPattern(Z,true);
-  DivPattern* p[4];
-  for (int o=0; o<4; o++) {
+  DivPattern* p[5];
+  for (int o=0; o<5; o++) {
     p[o]=sub->pat[0].getPattern(P[o],true);
     for (int r=0; r<DIV_MAX_ROWS; r++) for (int k=0; k<DIV_MAX_COLS; k++) p[o]->newData[r][k]=-1;
   }
@@ -1656,6 +1656,19 @@ static int xmRelArm(const char* songPath) {
   p[2]->newData[0][DIV_PAT_NOTE]=DIV_NOTE_REL;
   // a hard note off always keys off
   note(3,0,OFF); p[3]->newData[1][DIV_PAT_NOTE]=DIV_NOTE_OFF;
+  // order 4, portamento cases where playback does send a note-on (or releases first)
+  auto bare=[&](int r) { p[4]->newData[r][DIV_PAT_NOTE]=120; };
+  // 0300 is no portamento: the note latches the selected ON
+  note(4,0,OFF); p[4]->newData[1][DIV_PAT_INS]=ON; bare(2); fx(4,2,0x03,0); p[4]->newData[3][DIV_PAT_NOTE]=DIV_NOTE_REL;
+  // E1xy still sends a note-on
+  note(4,4,OFF); p[4]->newData[5][DIV_PAT_INS]=ON; bare(6); fx(4,6,0xe1,0x11); p[4]->newData[7][DIV_PAT_NOTE]=DIV_NOTE_REL;
+  // 0100 ends a running 03xx
+  note(4,8,OFF); fx(4,9,0x03,0x10); fx(4,10,0x01,0); note(4,11,ON); p[4]->newData[12][DIV_PAT_NOTE]=DIV_NOTE_REL;
+  // after a hard note off, a 03xx note is a new note-on
+  note(4,13,OFF); p[4]->newData[14][DIV_PAT_NOTE]=DIV_NOTE_OFF; note(4,15,ON); fx(4,15,0x03,0x10); p[4]->newData[16][DIV_PAT_NOTE]=DIV_NOTE_REL;
+  // a release on the row of a portamento instrument change ends the ON note
+  fx(4,17,0x03,0); note(4,17,ON); fx(4,18,0x03,0x10); p[4]->newData[19][DIV_PAT_NOTE]=DIV_MACRO_REL; p[4]->newData[19][DIV_PAT_INS]=OFF;
+  fx(4,20,0x03,0);
   int fails=0;
   auto check=[&](const char* what, bool cond) { printf("%s: %s\n",what,cond?"OK":"FAIL"); if (!cond) fails++; };
   auto run=[&](std::vector<unsigned char>& y)->bool {
@@ -1697,9 +1710,14 @@ static int xmRelArm(const char* songPath) {
   check("portamento instrument change latches OFF",cell(y,0,12).first==0);
   check("jump: order 2 release follows order 0's OFF note",cell(y,2,0).first==0);
   check("hard note off keys off",cell(y,3,1).first==97);
+  check("0300 note latches ON",cell(y,4,3).first==97);
+  check("E1xy note latches ON",cell(y,4,7).first==97);
+  check("release on the porta instrument-change row ends the ON note",cell(y,4,19).first==97);
   e.song.compatFlags.newInsTriggersInPorta=false;
   ok=run(y);
   check("portamento without the null note-on keeps ON",ok && cell(y,0,12).first==97);
+  check("0100 ends portamento, the next note latches ON",ok && cell(y,4,12).first==97);
+  check("03xx note after a hard off latches ON",ok && cell(y,4,16).first==97);
   printf("xmrel: %s\n",fails?"FAIL":"PASS");
   fflush(stdout);
   _exit(fails?1:0);

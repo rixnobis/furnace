@@ -29,7 +29,6 @@
 #include <fmt/printf.h>
 #include <math.h>
 #include <map>
-#include <set>
 #include <vector>
 
 namespace {
@@ -192,78 +191,39 @@ void DivExportXMP::run() {
 
   // A release on a voice whose envelope is off leaves it keyed on (the platform latches the
   // instrument's envelope mode at note-on), so such a release is not exported as a key off.
-  // Which note-on a release belongs to depends on the path playback takes through the orders, so
-  // walk that path, jumps included, and record at every release (macro release, FCxx) which
-  // modes reach it. Bit 0: envelope on, bit 1: envelope off.
+  // Which note-on a release ends depends on how playback reaches it (jumps, portamento, the
+  // compat flags), so play the song through and let the platform say, at every release (note or
+  // macro release, FCxx), which mode it latched. Bit 0: envelope on, bit 1: envelope off.
+  // Both passes are played: the one from the start and the one after the loop point.
   std::map<int,int> relMode; // (order*256+row)*24+channel
   {
-    struct ChState {
-      int ins=-1;
-      bool useEnv=true;
-      bool porta=false;
-      bool operator<(const ChState& o) const {
-        if (ins!=o.ins) return ins<o.ins;
-        if (useEnv!=o.useEnv) return useEnv<o.useEnv;
-        return porta<o.porta;
+    std::vector<DivPlatformPS1::ReleaseEvent> log;
+    e->stop();
+    e->repeatPattern=false;
+    e->setOrder(0);
+    e->synchronizedSoft([&]() {
+      e->curOrder=0;
+      e->freelance=false;
+      e->playing=false;
+      e->extValuePresent=false;
+      e->remainingLoops=-1;
+      e->playSub(false);
+      ps1->releaseLog=&log;
+      int wraps=0;
+      for (int t=0; t<(1<<22) && !mustAbort; t++) {
+        bool wrapped=e->nextTick();
+        if (!e->playing) break;
+        if (wrapped && ++wraps>=2) break;
       }
-    };
-    auto envOf=[&](int ins) {
-      if (ins<0 || ins>=e->song.insLen) return true;
-      DivInstrument* i=e->song.ins[ins];
-      return i->type!=DIV_INS_PS1 || i->ps1.useEnv;
-    };
-    std::set<std::pair<std::pair<int,int>,std::vector<ChState>>> seen;
-    std::vector<std::pair<std::pair<int,int>,std::vector<ChState>>> todo;
-    todo.push_back(std::make_pair(std::make_pair(0,0),std::vector<ChState>(chans)));
-    int budget=1<<20;
-    while (!todo.empty() && budget>0) {
-      auto entry=todo.back();
-      todo.pop_back();
-      if (entry.first.first>=sub->ordersLen) continue;
-      if (!seen.insert(entry).second) continue;
-      int o=entry.first.first;
-      std::vector<ChState> st=entry.second;
-      int nextOrder=-1, nextRow=-1;
-      for (int r=entry.first.second; r<patLen && nextOrder<0 && budget>0; r++, budget--) {
-        int jumpOrder=-1, breakRow=-1;
-        for (int c=0; c<chans; c++) {
-          DivPattern* pat=sub->pat[c].getPattern(sub->orders.ord[c][o],false);
-          short* d=pat->newData[r];
-          int note=d[DIV_PAT_NOTE];
-          bool insChanged=false, portaHere=false, release=false;
-          if (d[DIV_PAT_INS]>=0 && d[DIV_PAT_INS]!=st[c].ins) {
-            st[c].ins=d[DIV_PAT_INS];
-            insChanged=true;
-          }
-          for (int k=0; k<sub->pat[c].effectCols; k++) {
-            int fx=d[DIV_PAT_FX(k)], fv=d[DIV_PAT_FXVAL(k)];
-            if (fx<0) continue;
-            if (fv<0) fv=0;
-            if (fx==0x03) { st[c].porta=(fv>0); portaHere=true; }
-            if (fx==0xe1 || fx==0xe2) portaHere=true;
-            if (fx==0xfc) release=true;
-            if (fx==0x0b) jumpOrder=fv;
-            if (fx==0x0d) breakRow=fv;
-          }
-          bool porta=st[c].porta || portaHere;
-          if (note>=0 && note<180 && !porta) {
-            st[c].useEnv=envOf(st[c].ins);
-          } else if (insChanged && porta && e->song.compatFlags.newInsTriggersInPorta) {
-            // the instrument change sends a null note-on, which latches the new mode
-            st[c].useEnv=envOf(st[c].ins);
-          }
-          if (note==DIV_NOTE_REL || note==DIV_MACRO_REL) release=true;
-          if (release) relMode[(o*256+r)*24+c]|=st[c].useEnv?1:2;
-        }
-        if (jumpOrder>=0 || breakRow>=0) {
-          nextOrder=(jumpOrder>=0)?jumpOrder:o+1;
-          nextRow=(breakRow>=0 && breakRow<patLen)?breakRow:0;
-        }
-      }
-      if (nextOrder<0) { nextOrder=o+1; nextRow=0; }
-      // the end of the song loops to the first order
-      if (nextOrder>=sub->ordersLen) nextOrder=0;
-      todo.push_back(std::make_pair(std::make_pair(nextOrder,nextRow),st));
+      ps1->releaseLog=NULL;
+      e->remainingLoops=-1;
+      e->playing=false;
+      e->freelance=false;
+      e->extValuePresent=false;
+    });
+    for (const DivPlatformPS1::ReleaseEvent& ev: log) {
+      if (ev.chan<0 || ev.chan>=chans || ev.order<0 || ev.row<0 || ev.row>=256) continue;
+      relMode[(ev.order*256+ev.row)*24+ev.chan]|=ev.useEnv?1:2;
     }
   }
 
