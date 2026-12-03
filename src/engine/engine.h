@@ -1258,6 +1258,7 @@ class DivEngine {
   friend class DivExportiPod;
   friend class DivExportGRUB;
   friend class DivExportSPUDump;
+  friend class DivExportXMP;
   // PS1 SPUDUMP replay harness (src/engine/platform/sound/ps1spu/spd_replay.cpp, not built by default)
   friend class DivPS1SPDHarness;
 

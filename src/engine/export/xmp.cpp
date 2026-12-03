@@ -62,7 +62,7 @@ const char* lossNames[L_MAX]={
   "jumps (the target order is converted with the channel state of the order listed before it)",
   "instruments whose Special macro changes during a note (its first value is exported)",
   "instruments with a Noise Freq macro (not exported; the noise clock comes from 1Dxx only)",
-  "instruments with the envelope off (a macro release keeps the voice on in Furnace; exported as a key off)",
+  "releases whose envelope mode depends on the path to them (exported as a key off)",
   "volume sweep (instruments with a sweep or Sweep macro, 20xx-23xx effects; not exported)",
 };
 
@@ -149,7 +149,6 @@ void DivExportXMP::run() {
     if (hasMacros(ins)) loss[L_MACROS]++;
     if (!ps1SpecialStatic(ins)) loss[L_SPECIAL]++;
     if (ins->std.dutyMacro.len) loss[L_NOISE_MACRO]++;
-    if (ins->type==DIV_INS_PS1 && !ins->ps1.useEnv) loss[L_ENV_OFF_REL]++;
     if (ps1SweepUsed(ins)) loss[L_SWEEP]++;
     std::map<int,int> local;
     for (int n=0; n<96; n++) {
@@ -189,6 +188,59 @@ void DivExportXMP::run() {
     if (ps1SpecialAny(e->song.ins[i])&PS1_SPECIAL_NOISE) anyNoise=true;
   }
   if (!anyNoise) noiseInit=0;
+
+  // A release on a voice whose envelope is off leaves it keyed on (the platform latches the
+  // instrument's envelope mode at note-on), so such a release is not exported as a key off.
+  // Which note-on a release ends depends on how playback reaches it (jumps, portamento, the
+  // compat flags), so play the song through and let the platform say, at every release (note or
+  // macro release, FCxx), which mode it latched. Bit 0: envelope on, bit 1: envelope off.
+  // Both passes are played: the one from the start and the one after the loop point.
+  std::map<int,int> relMode; // (order*256+row)*24+channel
+  {
+    std::vector<DivPlatformPS1::ReleaseEvent> log;
+    e->stop();
+    bool oldRepeatPattern=e->repeatPattern;
+    e->repeatPattern=false;
+    e->setOrder(0);
+    e->synchronizedSoft([&]() {
+      // no MIDI out for the whole pass, from the reset in playSub() on: the loop-point seek
+      // inside nextTick() also clears `skipping` before it plays the row it seeks to
+      TAMidiOut* midiOut=NULL;
+      if (e->output!=NULL) {
+        midiOut=e->output->midiOut;
+        e->output->midiOut=NULL;
+      }
+      e->curOrder=0;
+      e->freelance=false;
+      e->playing=false;
+      e->extValuePresent=false;
+      e->remainingLoops=-1;
+      e->playSub(false);
+      ps1->releaseLog=&log;
+      // an analysis pass: no status output, no low-latency tick splitting
+      e->skipping=true;
+      int wraps=0;
+      for (int t=0; t<(1<<22) && !mustAbort; t++) {
+        bool wrapped=e->nextTick(false,true);
+        e->skipping=true;
+        if (!e->playing) break;
+        if (wrapped && ++wraps>=2) break;
+      }
+      ps1->releaseLog=NULL;
+      e->skipping=false;
+      if (e->output!=NULL) e->output->midiOut=midiOut;
+      e->remainingLoops=-1;
+      e->playing=false;
+      e->freelance=false;
+      e->extValuePresent=false;
+    });
+    e->repeatPattern=oldRepeatPattern;
+    for (const DivPlatformPS1::ReleaseEvent& ev: log) {
+      if (ev.chan<0 || ev.chan>=chans || ev.order<0 || ev.row<0 || ev.row>=256) continue;
+      relMode[(ev.order*256+ev.row)*24+ev.chan]|=ev.useEnv?1:2;
+    }
+  }
+
   for (int o=0; o<sub->ordersLen; o++) {
     if (mustAbort) {
       logAppend("aborted");
@@ -205,7 +257,16 @@ void DivExportXMP::run() {
         short* d=pat->newData[r];
         int note=d[DIV_PAT_NOTE];
         bool newNote=false;
-        if (note==DIV_NOTE_OFF || note==DIV_NOTE_REL || note==DIV_MACRO_REL) {
+        int rel=0;
+        {
+          auto rm=relMode.find((o*256+r)*24+c);
+          if (rm!=relMode.end()) rel=rm->second;
+        }
+        // 2: every path reaches this release with the envelope off, so the voice stays keyed on
+        if (rel==3) loss[L_ENV_OFF_REL]++;
+        if (note==DIV_NOTE_REL || note==DIV_MACRO_REL) {
+          if (rel!=2) cell.note=97;
+        } else if (note==DIV_NOTE_OFF) {
           cell.note=97;
         } else if (note>=0 && note<180) {
           int xn=note-60+1;
@@ -224,7 +285,7 @@ void DivExportXMP::run() {
             case 0x80: chPanL[c]=MIN(255,(255-fv)*2); chPanR[c]=MIN(255,fv*2); break;
             case 0x81: chPanL[c]=fv; break;
             case 0x82: chPanR[c]=fv; break;
-            case 0xfc: keyOff=fv; break;
+            case 0xfc: if (rel!=2) keyOff=fv; break;
             case 0x1d: noise=fv&63; break;
             case 0x0f:
               // Furnace ignores 0F00; F20 and up would be read as BPM

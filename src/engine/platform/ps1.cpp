@@ -492,6 +492,9 @@ int DivPlatformPS1::dispatch(DivCommand c) {
     case DIV_CMD_NOTE_OFF_ENV:
     case DIV_CMD_ENV_RELEASE:
       chan[c.chan].active=false;
+      if (releaseLog!=NULL && c.cmd!=DIV_CMD_NOTE_OFF) {
+        releaseLog->push_back(ReleaseEvent{c.chan,(int)parent->getOrder(),parent->getRow(),chan[c.chan].useEnv});
+      }
       // envelope off: a macro release leaves the voice keyed on and lets the volume macro fade
       // it; only a hard note off keys it off
       if (c.cmd==DIV_CMD_NOTE_OFF || chan[c.chan].useEnv) chan[c.chan].keyOff=true;

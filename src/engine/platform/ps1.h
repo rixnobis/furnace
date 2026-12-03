@@ -163,6 +163,13 @@ class DivPlatformPS1: public DivDispatch {
   void writeReverb();
   unsigned int reverbBase();
   public:
+    // a release (not a hard note off) as the platform saw it, with the envelope mode latched at
+    // the note-on it ends. Set by the xmplayer export while it plays the song through.
+    struct ReleaseEvent {
+      int chan, order, row;
+      bool useEnv;
+    };
+    std::vector<ReleaseEvent>* releaseLog=NULL;
     void acquire(short** buf, size_t len);
     int dispatch(DivCommand c);
     SharedChannel* getChanState(int chan);
