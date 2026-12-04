@@ -125,6 +125,8 @@ class DivPlatformPS1: public DivDispatch {
   };
   Channel chan[24];
   DivDispatchOscBuffer* oscBuf[24];
+  // per-voice output of the last acquire, for the oscilloscope (24 x oscLen)
+  std::vector<short> oscData;
   bool isMuted[24];
   DivPitchTableManager samplePitchTable;
 

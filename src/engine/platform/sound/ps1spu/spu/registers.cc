@@ -22,6 +22,7 @@
 #include <algorithm>
 
 #include "core/logger.h"
+#include "core/psxdma.h"
 #include "core/psxemulator.h"
 #include "core/r3000a.h"
 #include "core/spulogger.h"
@@ -349,6 +350,7 @@ void PCSX::SPU::impl::writeRegister(uint32_t reg, uint16_t val) {
             case H_SPUctrl:
                 m_ctrlShadow = val;
                 m_ctrlWritesPending++;
+                if (m_dmaWaiting) dma4Resume();
                 break;
 
             case H_SPUirqAddr:
@@ -755,9 +757,14 @@ uint16_t PCSX::SPU::impl::readRegister(uint32_t reg) {
             // batch at a time (spu.cc, capBufVoiceIndex), so an edge it publishes can
             // sit up to 45 samples from the true 0x100-sample boundary.
             // Bit 6 (the IRQ9 flag) is the mixer's. If a CTRL write, which may be the acknowledge
-            // that clears it, has not reached the mixer yet, wait for it. Otherwise SPUSTAT is
-            // polled freely.
-            if (m_ctrlWritesPending.load()) catchUp(readerCycle());
+            // that clears it, has not reached the mixer yet, wait for it. While IRQ9 is enabled and
+            // the flag is clear, wait for the mixer too: the flag has to rise at the cycle the voice
+            // reaches the IRQ address, not whenever the mixer thread gets there in host time.
+            // Otherwise SPUSTAT is polled freely.
+            if (m_ctrlWritesPending.load() ||
+                ((readCtrl() & ControlFlags::IRQEnable) && !(spuStat & StatusFlags::IRQFlag))) {
+                catchUp(readerCycle());
+            }
             const uint64_t half = cycleToSample(readerCycle()) % kCaptureRegionSamples;
             uint16_t stat = (spuStat & ~StatusFlags::SPUModeMask) | (readCtrl() & StatusFlags::SPUModeMask);
             if (half & kCaptureHalfMarker) {
@@ -825,8 +832,11 @@ void PCSX::SPU::impl::SoundOn(int start, int end, uint16_t val, uint64_t cycle) 
             resetAdpcmWalk(ch);
             // One entry per voice actually keyed, carrying the address it is about to decode
             // from: the only sample entry point that is ground truth rather than inference. The
-            // value is the pitch the voice starts at.
-            g_emulator->m_spuLogger->log(SPULogger::Kind::KeyOn, cp.keyOnBlock, 0, m_pitchShadow[ch], ch);
+            // value is the pitch the voice starts at, and the loop is where a sample with no
+            // loop-start flag of its own will repeat to unless the game moves it.
+            g_emulator->m_spuLogger->logKeyOn(
+                cp.keyOnBlock, m_pitchShadow[ch],
+                cp.keyOnLoop == EnvelopeCheckpoint::kNoLoop ? SPULogger::c_noLoop : cp.keyOnLoop, ch);
         }
     }
 }
@@ -886,7 +896,6 @@ void PCSX::SPU::impl::FModOn(int start, int end, uint16_t val, uint64_t cycle) {
                 if (cp.keyedOn && !cp.untracked && m_fmodShadow[ch] != 1) reconstructEnvelope(ch, cycle);
                 m_fmodShadow[ch] = 1;
                 if (cp.keyedOn) cp.untracked = true;
-                m_fmodShadow[ch - 1] = 2;
             }
         } else {
             // A target that was modulated during this play stays untracked until its next KEY ON.
@@ -895,26 +904,32 @@ void PCSX::SPU::impl::FModOn(int start, int end, uint16_t val, uint64_t cycle) {
     }
 }
 
-// Set pitch modulation for voices [start, end] depending on val.
+// Set pitch modulation for voices [start, end] depending on val. The FMod field is a
+// bit set (see FModRole): bit 0 is this voice's own PMON bit, bit 1 says the next voice
+// has its PMON bit set and reads this voice's output. A voice in the middle of a chain
+// carries both. Each PMON write only covers half the voices, so the source bits are
+// rebuilt from the target bits of all voices afterwards.
 void PCSX::SPU::impl::FModOnApply(int start, int end, uint16_t val) {
     for (int ch = start; ch < end; ch++, val >>= 1) {
-        // Check if modulation should be enabled for this voice.
-        if (val & 1) {
-            // Pitch modulation does not work for voice 0.
-            if (ch > 0) {
-                if (s_chan[ch].data.get<Chan::FMod>().value != 1) {
-                }
-                // Sound channel.
-                s_chan[ch].data.get<Chan::FMod>().value = 1;
-                // Frequency channel.
-                s_chan[ch - 1].data.get<Chan::FMod>().value = 2;
-            }
-        } else {
-            if (s_chan[ch].data.get<Chan::FMod>().value != 0) {
-            }
-            // Turn off frequency modulation.
-            s_chan[ch].data.get<Chan::FMod>().value = 0;
+        auto& fmod = s_chan[ch].data.get<Chan::FMod>().value;
+        // Pitch modulation does not work for voice 0.
+        const bool target = (val & 1) && ch > 0;
+        if (!target && (fmod & static_cast<int>(FModRole::Target))) {
+            // Back to the programmed pitch: the modulated one would otherwise stick
+            // until the next pitch write.
+            auto& voice = s_chan[ch];
+            int NP = (44100L * voice.data.get<Chan::RawPitch>().value) / 4096L;
+            if (NP < 1) NP = 1;
+            voice.data.get<Chan::ActFreq>().value = NP;
+            voice.data.get<Chan::UsedFreq>().value = 0;
         }
+        fmod = (fmod & ~static_cast<int>(FModRole::Target)) | (target ? static_cast<int>(FModRole::Target) : 0);
+    }
+    for (unsigned ch = 0; ch < MAXCHAN; ch++) {
+        auto& fmod = s_chan[ch].data.get<Chan::FMod>().value;
+        const bool source =
+            ch + 1 < MAXCHAN && (s_chan[ch + 1].data.get<Chan::FMod>().value & static_cast<int>(FModRole::Target));
+        fmod = (fmod & static_cast<int>(FModRole::Target)) | (source ? static_cast<int>(FModRole::Source) : 0);
     }
 }
 
@@ -985,7 +1000,7 @@ void PCSX::SPU::impl::rebuildShadows() {
     for (unsigned ch = 0; ch < MAXCHAN; ch++) {
         m_adsrShadow[ch] = s_chan[ch].adsr;
         m_pitchShadow[ch] = s_chan[ch].data.get<Chan::RawPitch>().value;
-        m_fmodShadow[ch] = s_chan[ch].data.get<Chan::FMod>().value;
+        m_fmodShadow[ch] = s_chan[ch].data.get<Chan::FMod>().value & static_cast<int>(FModRole::Target);
     }
     m_ctrlShadow = spuCtrl;
     m_ctrlWritesPending = 0;

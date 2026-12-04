@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <atomic>
 #include <vector>
 
 #include "core/psxemulator.h"
@@ -25,9 +26,16 @@ constexpr uint64_t kCyclesPerSample = PCSX::Emulator::m_psxClockSpeed / 44100;
 // Interleaved scratch for one render step.
 constexpr size_t kMaxRenderChunk = 4096;
 
-// impl::s_chan (the voice array) is private to the core. Its member pointer is taken through an
-// explicit template instantiation, which is exempt from access checks. A change of the member's
-// type upstream fails to compile here.
+// impl::s_chan (the voice array) and the voice scope (impl::recordScope, recorded for the core's
+// own debug window) are private to the core. Their member pointers are taken through explicit
+// template instantiations, which are exempt from access checks. A change of a member's type
+// upstream fails to compile here.
+constexpr unsigned kScopeTaps = 4;  // impl::ScopeTaps
+constexpr unsigned kScopeLeft = 2;  // impl::ScopeLeft
+constexpr unsigned kScopeRight = 3;  // impl::ScopeRight
+constexpr unsigned kScopeSamples = 8192;  // impl::kScopeSamples
+static_assert(kMaxRenderChunk <= kScopeSamples, "a render step must fit in the scope ring");
+
 template <typename Tag, typename Tag::type M>
 struct Expose {
     friend typename Tag::type member(Tag) { return M; }
@@ -37,6 +45,21 @@ struct VoiceArray {
     friend type member(VoiceArray);
 };
 template struct Expose<VoiceArray, &impl::s_chan>;
+struct ScopeRing {
+    using type = std::atomic<int16_t> (impl::*)[kScopeTaps][impl::MAXCHAN][kScopeSamples];
+    friend type member(ScopeRing);
+};
+struct ScopeRecording {
+    using type = std::atomic<bool> impl::*;
+    friend type member(ScopeRecording);
+};
+struct MixPos {
+    using type = uint64_t impl::*;
+    friend type member(MixPos);
+};
+template struct Expose<ScopeRing, &impl::m_scope>;
+template struct Expose<ScopeRecording, &impl::m_scopeRecording>;
+template struct Expose<MixPos, &impl::m_mixPos>;
 
 }  // namespace
 
@@ -130,15 +153,34 @@ void PS1SPUBridge::writeRAM(unsigned int addr, const unsigned char* data, size_t
     p->spu->writeDMAMem(words.data(), (int)words.size());
 }
 
-void PS1SPUBridge::render(short* outL, short* outR, size_t total) {
+void PS1SPUBridge::render(short* outL, short* outR, size_t total, short* const* voices) {
     Impl::Use use(p);
+    impl& spu = *p->spu;
+    // The mixer reads this at the start of each chunk it mixes.
+    (spu.*member(ScopeRecording())).store(voices != nullptr, std::memory_order_relaxed);
     size_t done = 0;
     while (done < total) {
         const size_t n = std::min(kMaxRenderChunk, total - done);
-        p->spu->mixSynchronous(p->scratch, n);
+        const uint64_t start = spu.*member(MixPos());
+        spu.mixSynchronous(p->scratch, n);
         for (size_t i = 0; i < n; i++) {
             if (outL) outL[done + i] = p->scratch[i * 2];
             if (outR) outR[done + i] = p->scratch[i * 2 + 1];
+        }
+        if (voices) {
+            // mixSynchronous mixed samples [start, start + n), which the ring holds at
+            // (sample & (kScopeSamples - 1)).
+            const auto& ring = spu.*member(ScopeRing());
+            for (int ch = 0; ch < VOICES; ch++) {
+                short* out = voices[ch];
+                if (!out) continue;
+                for (size_t i = 0; i < n; i++) {
+                    const unsigned index = (unsigned)(start + i) & (kScopeSamples - 1);
+                    const int32_t left = ring[kScopeLeft][ch][index].load(std::memory_order_relaxed);
+                    const int32_t right = ring[kScopeRight][ch][index].load(std::memory_order_relaxed);
+                    out[done + i] = (short)((left + right) / 2);
+                }
+            }
         }
         p->delivered += n;
         done += n;

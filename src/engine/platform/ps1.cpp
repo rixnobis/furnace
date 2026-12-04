@@ -332,9 +332,16 @@ void DivPlatformPS1::acquire(short** buf, size_t len) {
   for (int i=0; i<24; i++) {
     oscBuf[i]->begin(len);
   }
-  // TODO: per-voice oscilloscope (the core does not expose per-voice output).
-  spu->render(buf[0],buf[1],len);
+  if (oscData.size()<len*24) oscData.resize(len*24);
+  short* voices[24];
   for (int i=0; i<24; i++) {
+    voices[i]=&oscData[i*len];
+  }
+  spu->render(buf[0],buf[1],len,voices);
+  for (int i=0; i<24; i++) {
+    for (size_t h=0; h<len; h++) {
+      oscBuf[i]->putSample(h,voices[i][h]);
+    }
     oscBuf[i]->end(len);
   }
 }
