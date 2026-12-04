@@ -55,4 +55,4 @@ modules:
       - type: git
         url: https://github.com/rixnobis/furnace.git
         branch: ps1
-        commit: 3163b95f0dd083dac2079a272d01b29e9575252b
+        commit: 12068ccf87e2f18585241022cc72b0fb2992b7d6
