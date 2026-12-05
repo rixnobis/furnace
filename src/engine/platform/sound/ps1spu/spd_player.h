@@ -1,5 +1,5 @@
-// Ours. Host port of nugget's spdplayer (spdplayer/spdplayer.c: parsePackets, loadInternal,
-// SPD_Poll, applyRegWrites, SPUInit/SPUResetVoice/SPUUpload) driving a PS1SPUBridge from an
+// Ours. Host port of nugget's spdplayer (players/spdplayer/spdplayer.c: parsePackets,
+// loadInternal, SPD_Poll, applyRegWrites, SPUInit/SPUResetVoice/SPUUpload) driving a PS1SPUBridge from an
 // out.spudump/out.spubank pair. Used by the SPUDUMP exporter (to choose its loop encoding) and
 // by the ps1spu_spdplay harness.
 #ifndef _PS1SPU_SPD_PLAYER_H
@@ -58,7 +58,7 @@ struct SPDPlayer {
   size_t loadWrites=0;
   bool wrapped=false; // advanceOrder looped back
   bool stopped=false;
-  // bank uploads: (byte address, length incl. DMA rounding)
+  // bank uploads: (byte address, length written)
   std::vector<std::pair<unsigned,unsigned>> uploads;
 
   unsigned int word(const unsigned char* base, size_t idx) {
@@ -94,14 +94,12 @@ struct SPDPlayer {
     reg(b+0x0,0); reg(b+0x2,0); reg(b+0x4,0); reg(b+0x6,0);
     reg(b+0x8,0x000f); reg(b+0xc,0); reg(b+0xe,0); reg(b+0xa,0);
   }
-  // DMA in 64-byte blocks: ceil(size/64) blocks from data (bytes past the buffer read as 0),
-  // SPU transfer address wrapping at the end of RAM.
+  // spuUploadRAM (common/hardware/spuupload.h): exactly size bytes, rounded up to a halfword
+  // (an odd size also writes a zero byte), SPU transfer address wrapping at the end of RAM.
   void SPUUpload(unsigned int spuAddr, const unsigned char* buf, size_t bufLen, size_t at, unsigned int size) {
-    unsigned int blocks=size>>6;
-    if (size&0x3f) blocks++;
-    unsigned int total=blocks*64;
+    unsigned int total=(size+1)&~1U;
     std::vector<unsigned char> data(total,0);
-    for (unsigned int i=0; i<total; i++) if (at+i<bufLen) data[i]=buf[at+i];
+    for (unsigned int i=0; i<size; i++) if (at+i<bufLen) data[i]=buf[at+i];
     uploads.push_back({spuAddr,total});
     unsigned int a=spuAddr&(PS1SPUBridge::RAM_SIZE-1);
     unsigned int done=0;
