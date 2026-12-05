@@ -99,7 +99,7 @@ struct SPDPlayer {
   void SPUUpload(unsigned int spuAddr, const unsigned char* buf, size_t bufLen, size_t at, unsigned int size) {
     unsigned int total=(size+1)&~1U;
     std::vector<unsigned char> data(total,0);
-    for (unsigned int i=0; i<total; i++) if (at+i<bufLen) data[i]=buf[at+i];
+    for (unsigned int i=0; i<size; i++) if (at+i<bufLen) data[i]=buf[at+i];
     uploads.push_back({spuAddr,total});
     unsigned int a=spuAddr&(PS1SPUBridge::RAM_SIZE-1);
     unsigned int done=0;
