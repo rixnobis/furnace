@@ -19,7 +19,7 @@
 
 
 // SPUDUMP export for the PS1 SPU (DivPlatformPS1).
-// format: standards/SPUDUMP.md (PSXSPUDUMPv1r1). player: nugget spdplayer (spdplayer.c), whose
+// format: standards/SPUDUMP.md (PSXSPUDUMPv1r1). player: nugget spdplayer (players/spdplayer), whose
 // behavior wins where the two differ:
 // - a register write packet's inline waits (0xEFFF) are summed and applied after the whole
 //   packet, so an inline wait is only ever placed at the end of a packet.
@@ -103,7 +103,9 @@ static void writeMagic(SafeWriter* w) {
 }
 
 // sample data packet: base (8-byte units) then data, padded with zeros to a whole number of
-// 64-byte blocks (spdplayer DMAs ceil(size/64) blocks, reading past a shorter payload).
+// 64-byte blocks. Current spdplayer uploads exactly the payload, so the padding only keeps the
+// upload whole-block DMA; spdplayer builds before nugget 525db01b DMA ceil(size/64) blocks and
+// read past a shorter payload.
 static void writeSampleData(SafeWriter* w, unsigned int addr, const unsigned char* data, size_t len) {
   size_t padded=(len+63)&~(size_t)63;
   writeHeader(w,SPD_PKT_SAMPLE_DATA,1+padded/4);
