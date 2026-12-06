@@ -916,6 +916,7 @@ src/engine/platform/nds.cpp
 src/engine/platform/bifurcator.cpp
 src/engine/platform/klattsch.cpp
 src/engine/platform/ps1.cpp
+src/engine/platform/ps2.cpp
 src/engine/platform/sid2.cpp
 src/engine/platform/sid3.cpp
 src/engine/platform/multipcm.cpp

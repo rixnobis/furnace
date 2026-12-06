@@ -2864,6 +2864,21 @@ void DivEngine::registerSystems() {
     }
   );
 
+  sysDefs[DIV_SYSTEM_PS2_SPU2]=new DivSysDef(
+    _("Sony PlayStation 2 SPU2"), NULL, 0xfe, 0, 48, 48, 48,
+    false, true, 0, false, (1U<<DIV_SAMPLE_DEPTH_16BIT)|(1U<<DIV_SAMPLE_DEPTH_SPU_ADPCM), 0, 0,
+    _("the PlayStation 2 sound processor, as two PS1 SPU cores of 24 channels at 48 kHz (channels 1-24 core 0, 25-48 core 1). each core has its own reverb; the cores are summed, and each holds its own copy of the samples."),
+    DivChanDefFunc(simpleChanDef<DIV_CH_PCM,DIV_INS_PS1,DIV_INS_AMIGA>),
+    {},
+    {
+      {0x1d, {DIV_CMD_STD_NOISE_FREQ, _("1Dxx: Set noise frequency (00 to 3F; global, for voices with noise on)")}},
+      {0x20, {DIV_CMD_PS1_SWEEP_L, _("20xx: Sweep left volume, linear (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},
+      {0x21, {DIV_CMD_PS1_SWEEP_R, _("21xx: Sweep right volume, linear (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},
+      {0x22, {DIV_CMD_PS1_SWEEP_L_EXP, _("22xx: Sweep left volume, exponential (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},
+      {0x23, {DIV_CMD_PS1_SWEEP_R_EXP, _("23xx: Sweep right volume, exponential (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},
+    }
+  );
+
   sysDefs[DIV_SYSTEM_DUMMY]=new DivSysDef(
     _("Dummy System"), NULL, 0xfd, 0, 8, 1, 128,
     false, true, 0, false, 0, 0, 0,

@@ -206,6 +206,11 @@ void initSystemPresetsGameConsoles(std::vector<FurnaceGUISysCategory>& sysCatego
     }
   );
   ENTRY(
+    _("Sony PlayStation 2"), {
+      CH(DIV_SYSTEM_PS2_SPU2, 1.0f, 0, "")
+    }
+  );
+  ENTRY(
     _("Mattel Intellivision"), {
       CH(DIV_SYSTEM_AY8910, 1.0f, 0, "chipType=3")
     }

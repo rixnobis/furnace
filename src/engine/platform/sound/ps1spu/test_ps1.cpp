@@ -32,6 +32,7 @@
 #include <vector>
 #include "../../../engine.h"
 #include "../../ps1.h"
+#include "../../ps2.h"
 #include "furIcons.h"
 
 // normally defined in main.cpp, which this harness replaces.
@@ -2090,6 +2091,77 @@ static int oscArm(DivEngine& e) {
   return fails?1:0;
 }
 
+
+// PS2 SPU2 as two PS1 cores (Board#2521): output rate 48 kHz; a 1 kHz tone sampled at 48 kHz
+// plays at 1 kHz on C-4 (in tune at the 48 kHz pitch scale); a voice on core 0 (channel 0) and one on core 1 (channel 24) each sound alone,
+// each stays silent when only the other plays, and together their output is the sum of the
+// two solo renders sample for sample.
+static int ps2Arm(DivEngine& e) {
+  const int srate=48000;
+  DivSample* s=newSample(srate,srate);
+  for (int i=0; i<srate; i++) s->data16[i]=(short)round(12000.0*sin(2.0*M_PI*1000.0*i/srate));
+  s->loop=true; s->loopStart=0; s->loopEnd=srate; s->loopMode=DIV_SAMPLE_LOOP_FORWARD;
+  int ss=addSample(e,s);
+  int ins=addPS1Ins(e,ss,false,false,false);
+  bool ok=true;
+  auto check=[&](const char* what, bool pass) {
+    printf("  %s: %s\n",what,pass?"OK":"FAIL");
+    if (!pass) ok=false;
+  };
+  const size_t frames=srate/2;
+  auto render=[&](bool on0, bool on24, std::vector<short>& L, std::vector<short>& R, int& rate) {
+    DivPlatformPS2 p;
+    p.init(&e,48,srate,DivConfig());
+    p.renderSamples(0);
+    rate=p.rate;
+    if (on0) { p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,ins)); p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108)); }
+    if (on24) { p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,24,ins)); p.dispatch(DivCommand(DIV_CMD_NOTE_ON,24,103)); }
+    L.assign(frames,0); R.assign(frames,0);
+    const size_t tickLen=srate/60;
+    short bl[tickLen], br[tickLen];
+    short* bufs[2]={bl,br};
+    for (size_t done=0; done<frames; done+=tickLen) {
+      p.tick(true);
+      size_t n=MIN(tickLen,frames-done);
+      p.acquire(bufs,n);
+      memcpy(&L[done],bl,n*sizeof(short));
+      memcpy(&R[done],br,n*sizeof(short));
+    }
+    p.quit();
+  };
+  std::vector<short> aL,aR,bL,bR,cL,cR,zL,zR;
+  int rA=0, rB=0, rC=0, rZ=0;
+  render(true,false,aL,aR,rA);
+  render(false,true,bL,bR,rB);
+  render(true,true,cL,cR,rC);
+  render(false,false,zL,zR,rZ);
+  printf("ps2: rate %d\n",rA);
+  check("output rate is 48000",rA==48000 && rB==48000 && rC==48000);
+  report("  core 0 alone: ",aL,aR,rA,"-");
+  report("  core 1 alone: ",bL,bR,rB,"-");
+  double ra=rmsOf(aL,1024,frames-1024), rb=rmsOf(bL,1024,frames-1024), rz=rmsOf(zL,0,frames);
+  auto zcHz=[&](const std::vector<short>& v) {
+    size_t c=0, f=0, l=0;
+    for (size_t i=1025; i<v.size(); i++) if (v[i-1]<0 && v[i]>=0) { if (!c) f=i; l=i; c++; }
+    return c>1?(double)(c-1)*srate/(double)(l-f):0.0;
+  };
+  double hz0=zcHz(aL);
+  printf("  core 0 C-4 plays at %.2f Hz\n",hz0);
+  check("C-4 on a 48 kHz 1 kHz tone plays at 1 kHz (+-1 Hz)",fabs(hz0-1000.0)<1.0);
+  check("core 0 voice sounds",ra>1000.0);
+  check("core 1 voice sounds",rb>1000.0);
+  check("no notes is silent",rz==0.0);
+  size_t mismatch=0;
+  for (size_t i=0; i<frames; i++) {
+    int sl=CLAMP((int)aL[i]+(int)bL[i],-32768,32767), sr=CLAMP((int)aR[i]+(int)bR[i],-32768,32767);
+    if (cL[i]!=sl || cR[i]!=sr) mismatch++;
+  }
+  printf("  both vs sum of solos: %u of %u frames differ\n",(unsigned)mismatch,(unsigned)frames);
+  check("both cores = core 0 + core 1",mismatch==0);
+  printf("ps2: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
 int main(int argc, char** argv) {
   const char* mode=argc>1?argv[1]:"on";
   if (strcmp(mode,"spu")==0) return spuArm(argc>2?argv[2]:"/tmp",argc>3?argv[3]:NULL);
@@ -2101,6 +2173,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"xmedge")==0) return xmEdgeArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"xmrel")==0) return xmRelArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
+  if (strcmp(mode,"ps2")==0) { DivEngine e; return ps2Arm(e); }
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
   if (strcmp(mode,"osc")==0) {
     DivEngine e;
