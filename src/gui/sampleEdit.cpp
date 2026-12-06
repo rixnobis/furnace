@@ -133,6 +133,7 @@ void FurnaceGUI::drawSampleWarning(DivSample* sample, int index, String &warnLoo
         MAX_RATE("SNES",dispatch->chipClock/8.0);
       }
       break;
+    case DIV_SYSTEM_PS2_SPU2:
     case DIV_SYSTEM_PS1:
       // SPU ADPCM blocks are 28 samples: the loop flags sit on block boundaries
       if (sample->loop) {
@@ -2358,7 +2359,7 @@ void FurnaceGUI::drawSampleEdit() {
           if (e->song.system[i]==DIV_SYSTEM_GBA_DMA) {
             displayLoopHintsGBADMA=true;
           }
-          if (e->song.system[i]==DIV_SYSTEM_PS1) {
+          if (e->song.system[i]==DIV_SYSTEM_PS1 || e->song.system[i]==DIV_SYSTEM_PS2_SPU2) {
             displayLoopHintsPS1=true;
           }
         }

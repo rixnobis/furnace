@@ -40,6 +40,10 @@ class DivPlatformPS2: public DivDispatch {
     unsigned int getMaxFreq(int ch);
     void setFlags(const DivConfig& flags);
     void toggleRegisterDump(bool enable);
+    // register writes: addresses are a PS1 SPU address (0xc00-0xdff) for core 0, the same
+    // with 0x1000 added for core 1
+    void poke(unsigned int addr, unsigned short val);
+    void poke(std::vector<DivRegWrite>& wlist);
     const void* getSampleMem(int index=0);
     size_t getSampleMemCapacity(int index=0);
     size_t getSampleMemUsage(int index=0);

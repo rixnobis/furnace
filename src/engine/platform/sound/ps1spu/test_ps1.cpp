@@ -2158,7 +2158,58 @@ static int ps2Arm(DivEngine& e) {
   }
   printf("  both vs sum of solos: %u of %u frames differ\n",(unsigned)mismatch,(unsigned)frames);
   check("both cores = core 0 + core 1",mismatch==0);
+  {
+    // poke: 0xd80 (main volume left) reaches core 0, 0x1d80 core 1, each in its own register pool
+    DivPlatformPS2 p;
+    p.init(&e,48,srate,DivConfig());
+    p.poke(0xd80,0x1234);
+    p.poke(0x1d80,0x2345);
+    unsigned short* r0=(unsigned short*)p.getCore(0).getRegisterPool();
+    unsigned short* r1=(unsigned short*)p.getCore(1).getRegisterPool();
+    unsigned int at=(0xd80-0xc00)>>1;
+    printf("  poke: core 0 reg d80=%04x, core 1 reg d80=%04x\n",r0[at],r1[at]);
+    check("poke 0xd80 writes core 0, 0x1d80 core 1",r0[at]==0x1234 && r1[at]==0x2345);
+    p.quit();
+  }
   printf("ps2: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
+
+// ps2song <in.fur> <out.fur>: switches chip 0 of a PS1 song to the PS2 SPU2 (patterns kept,
+// on channels 1-24), saves it, loads the saved file back and checks the chip and channel count
+// survived the round trip.
+static int ps2SongArm(const char* inPath, const char* outPath) {
+  std::vector<unsigned char> song;
+  if (!fileBytes(inPath,song)) { printf("cannot open %s\n",inPath); return 1; }
+  DivEngine e;
+  e.preInit(true);
+  e.setAudio(DIV_AUDIO_DUMMY);
+  if (!e.init()) return 1;
+  unsigned char* b=new unsigned char[song.size()];
+  memcpy(b,song.data(),song.size());
+  if (!e.load(b,song.size(),inPath)) { printf("load failed\n"); return 1; }
+  if (e.song.system[0]!=DIV_SYSTEM_PS1) { printf("chip 0 is not PS1\n"); return 1; }
+  if (!e.changeSystem(0,DIV_SYSTEM_PS2_SPU2,true)) { printf("changeSystem failed\n"); return 1; }
+  e.renderSamples();
+  SafeWriter* w=e.saveFur();
+  if (w==NULL) { printf("saveFur failed\n"); return 1; }
+  FILE* f=fopen(outPath,"wb");
+  if (f==NULL) { printf("cannot write %s\n",outPath); w->finish(); delete w; return 1; }
+  fwrite(w->getFinalBuf(),1,w->size(),f);
+  fclose(f);
+  w->finish(); delete w;
+  std::vector<unsigned char> back;
+  if (!fileBytes(outPath,back)) { printf("cannot reopen %s\n",outPath); return 1; }
+  DivEngine e2;
+  e2.preInit(true);
+  e2.setAudio(DIV_AUDIO_DUMMY);
+  if (!e2.init()) return 1;
+  unsigned char* b2=new unsigned char[back.size()];
+  memcpy(b2,back.data(),back.size());
+  if (!e2.load(b2,back.size(),outPath)) { printf("reload failed\n"); return 1; }
+  bool ok=e2.song.system[0]==DIV_SYSTEM_PS2_SPU2 && e2.getTotalChannelCount()==48;
+  printf("ps2song: wrote %s (%u bytes), reloaded chip %d with %d channels: %s\n",outPath,(unsigned)back.size(),(int)e2.song.system[0],e2.getTotalChannelCount(),ok?"PASS":"FAIL");
   return ok?0:1;
 }
 
@@ -2173,6 +2224,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"xmedge")==0) return xmEdgeArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"xmrel")==0) return xmRelArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
+  if (strcmp(mode,"ps2song")==0 && argc>3) return ps2SongArm(argv[2],argv[3]);
   if (strcmp(mode,"ps2")==0) { DivEngine e; return ps2Arm(e); }
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
   if (strcmp(mode,"osc")==0) {

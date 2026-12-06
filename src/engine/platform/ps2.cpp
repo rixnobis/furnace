@@ -108,6 +108,14 @@ void DivPlatformPS2::toggleRegisterDump(bool enable) {
   for (int i=0; i<2; i++) core[i].toggleRegisterDump(enable);
 }
 
+void DivPlatformPS2::poke(unsigned int addr, unsigned short val) {
+  core[(addr>>12)&1].poke(addr&0xfff,val);
+}
+
+void DivPlatformPS2::poke(std::vector<DivRegWrite>& wlist) {
+  for (DivRegWrite& i: wlist) poke(i.addr,i.val);
+}
+
 // both cores hold the same samples; the memory views show core 0
 const void* DivPlatformPS2::getSampleMem(int index) {
   return core[0].getSampleMem(index);
