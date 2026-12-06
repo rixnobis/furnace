@@ -2164,6 +2164,8 @@ static int dawArm(const char* songPath) {
     if (!fwdOK || diff(ref,again)!=0 || diff(ref,bare)==0 || diff(ref,back)!=0 || written==0 || diff(ref,rt)!=0) fails++;
   }
   printf("daw: %s\n",fails?"FAIL":"PASS");
+  // init() starts the log-file thread; stop it, or exit() can block on its condition variable
+  finishLogFile();
   return fails?1:0;
 }
 
