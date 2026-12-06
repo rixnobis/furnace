@@ -2208,8 +2208,8 @@ static int ps2SongArm(const char* inPath, const char* outPath) {
   unsigned char* b2=new unsigned char[back.size()];
   memcpy(b2,back.data(),back.size());
   if (!e2.load(b2,back.size(),outPath)) { printf("reload failed\n"); return 1; }
-  bool ok=e2.song.system[0]==DIV_SYSTEM_PS2_SPU2 && e2.getTotalChannelCount()==48;
-  printf("ps2song: wrote %s (%u bytes), reloaded chip %d with %d channels: %s\n",outPath,(unsigned)back.size(),(int)e2.song.system[0],e2.getTotalChannelCount(),ok?"PASS":"FAIL");
+  bool ok=e2.song.system[0]==DIV_SYSTEM_PS2_SPU2 && e2.song.systemChans[0]==48 && e2.getTotalChannelCount()==e.getTotalChannelCount();
+  printf("ps2song: wrote %s (%u bytes), reloaded chip 0 = %d with %d channels, %d in the song (converted song: %d): %s\n",outPath,(unsigned)back.size(),(int)e2.song.system[0],(int)e2.song.systemChans[0],e2.getTotalChannelCount(),e.getTotalChannelCount(),ok?"PASS":"FAIL");
   return ok?0:1;
 }
 
@@ -2224,7 +2224,10 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"xmedge")==0) return xmEdgeArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"xmrel")==0) return xmRelArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
-  if (strcmp(mode,"ps2song")==0 && argc>3) return ps2SongArm(argv[2],argv[3]);
+  if (strcmp(mode,"ps2song")==0) {
+    if (argc<4) { printf("usage: ps1spu_test ps2song <in.fur> <out.fur>\n"); return 1; }
+    return ps2SongArm(argv[2],argv[3]);
+  }
   if (strcmp(mode,"ps2")==0) { DivEngine e; return ps2Arm(e); }
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
   if (strcmp(mode,"osc")==0) {

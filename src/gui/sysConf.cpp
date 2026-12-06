@@ -3186,7 +3186,8 @@ bool FurnaceGUI::drawSysConf(int chan, int sysPos, DivSystem type, DivConfig& fl
         if (chan>=0 && e->getDispatch(chan)!=NULL) {
           if (type==DIV_SYSTEM_PS2_SPU2) {
             DivPlatformPS2* ps2=(DivPlatformPS2*)e->getDispatch(chan);
-            dropped=ps2->getCore(0).reverbSamplesDropped()+ps2->getCore(1).reverbSamplesDropped();
+            // both cores load the same samples, so each drops the same ones
+            dropped=ps2->getCore(0).reverbSamplesDropped();
           } else {
             dropped=((DivPlatformPS1*)e->getDispatch(chan))->reverbSamplesDropped();
           }
