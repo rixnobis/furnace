@@ -33,6 +33,7 @@
 #include "../../../engine.h"
 #include "../../ps1.h"
 #include "../../ps2.h"
+#include "../../../../ta-log.h"
 #include "furIcons.h"
 
 // normally defined in main.cpp, which this harness replaces.
@@ -2179,6 +2180,20 @@ static int ps2Arm(DivEngine& e) {
 // ps2song <in.fur> <out.fur>: switches chip 0 of a PS1 song to the PS2 SPU2 (patterns kept,
 // on channels 1-24), saves it, loads the saved file back and checks the chip and channel count
 // survived the round trip.
+// hash of every pattern in channel c of subsong 0, by order index; c=-1 is the hash of an
+// all-empty channel
+static unsigned long long ps2ChanHash(DivEngine& e, int c) {
+  unsigned long long h=1469598103934665603ULL;
+  DivSubSong* s=e.song.subsong[0];
+  for (int o=0; o<s->ordersLen; o++) {
+    DivPattern* p=(c<0)?NULL:s->pat[c].getPattern(s->orders.ord[c][o],false);
+    for (int r=0; r<s->patLen; r++) for (int k=0; k<DIV_MAX_COLS; k++) {
+      h^=(unsigned short)(p?p->newData[r][k]:-1); h*=1099511628211ULL;
+    }
+  }
+  return h;
+}
+
 static int ps2SongArm(const char* inPath, const char* outPath) {
   std::vector<unsigned char> song;
   if (!fileBytes(inPath,song)) { printf("cannot open %s\n",inPath); return 1; }
@@ -2190,7 +2205,17 @@ static int ps2SongArm(const char* inPath, const char* outPath) {
   memcpy(b,song.data(),song.size());
   if (!e.load(b,song.size(),inPath)) { printf("load failed\n"); return 1; }
   if (e.song.system[0]!=DIV_SYSTEM_PS1) { printf("chip 0 is not PS1\n"); return 1; }
-  if (!e.changeSystem(0,DIV_SYSTEM_PS2_SPU2,true)) { printf("changeSystem failed\n"); return 1; }
+  // a second chip with a marker note, so the check below can see whether its channels move
+  // with it when chip 0 grows from 24 to 48 channels
+  if (e.song.systemLen==1) {
+    if (!e.addSystem(DIV_SYSTEM_PS1)) { printf("addSystem failed\n"); return 1; }
+    DivPattern* mk=e.curSubSong->pat[e.song.systemChans[0]].getPattern(e.curSubSong->orders.ord[e.song.systemChans[0]][0],true);
+    mk->newData[0][DIV_PAT_NOTE]=60+37;
+  }
+  std::vector<unsigned long long> before;
+  for (int c=0; c<e.getTotalChannelCount(); c++) before.push_back(ps2ChanHash(e,c));
+  int oldChip0=e.song.systemChans[0];
+  if (!e.changeSystem(0,DIV_SYSTEM_PS2_SPU2,false)) { printf("changeSystem failed\n"); return 1; }
   e.renderSamples();
   SafeWriter* w=e.saveFur();
   if (w==NULL) { printf("saveFur failed\n"); return 1; }
@@ -2209,6 +2234,18 @@ static int ps2SongArm(const char* inPath, const char* outPath) {
   memcpy(b2,back.data(),back.size());
   if (!e2.load(b2,back.size(),outPath)) { printf("reload failed\n"); return 1; }
   bool ok=e2.song.system[0]==DIV_SYSTEM_PS2_SPU2 && e2.song.systemChans[0]==48 && e2.getTotalChannelCount()==e.getTotalChannelCount();
+  // chip 0's old channels stay put, its new core-1 channels are empty, every later chip's
+  // channels are shifted by the growth and carry the same pattern data as before
+  int grow=48-oldChip0, moved=0;
+  for (int c=0; ok && c<(int)before.size(); c++) {
+    int n=c<oldChip0?c:c+grow;
+    if (ps2ChanHash(e2,n)!=before[c]) { printf("channel %d (now %d) changed in the round trip\n",c,n); ok=false; }
+    if (c>=oldChip0 && before[c]!=ps2ChanHash(e2,-1)) moved++;
+  }
+  for (int c=oldChip0; ok && c<48; c++) if (ps2ChanHash(e2,c)!=ps2ChanHash(e2,-1)) { printf("core 1 channel %d is not empty\n",c); ok=false; }
+  if (ok && moved==0) { printf("no later-chip channel carried data, the check saw nothing move\n"); ok=false; }
+  // init() starts the log-file thread; stop it, or exit() can block on its condition variable
+  finishLogFile();
   printf("ps2song: wrote %s (%u bytes), reloaded chip 0 = %d with %d channels, %d in the song (converted song: %d): %s\n",outPath,(unsigned)back.size(),(int)e2.song.system[0],(int)e2.song.systemChans[0],e2.getTotalChannelCount(),e.getTotalChannelCount(),ok?"PASS":"FAIL");
   return ok?0:1;
 }
