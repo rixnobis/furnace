@@ -20,6 +20,7 @@
 #include "../engine/dispatch.h"
 #include "../engine/platform/gbaminmod.h"
 #include "../engine/platform/ps1.h"
+#include "../engine/platform/ps2.h"
 #include "gui.h"
 #include "misc/cpp/imgui_stdlib.h"
 #include <imgui.h>
@@ -3101,6 +3102,7 @@ bool FurnaceGUI::drawSysConf(int chan, int sysPos, DivSystem type, DivConfig& fl
       }
       break;
     }
+    case DIV_SYSTEM_PS2_SPU2: // both cores take these flags
     case DIV_SYSTEM_PS1: {
       // reverb: the preset combo loads the 32 registers and the work area base from the
       // psx-spx table; every register and the base can then be edited, which makes the
@@ -3182,7 +3184,13 @@ bool FurnaceGUI::drawSysConf(int chan, int sysPos, DivSystem type, DivConfig& fl
         ImGui::TextWrapped(_("area %u bytes, registers need %u bytes"),PS1SPUBridge::RAM_SIZE-rs.base,rs.required);
         int dropped=0;
         if (chan>=0 && e->getDispatch(chan)!=NULL) {
-          dropped=((DivPlatformPS1*)e->getDispatch(chan))->reverbSamplesDropped();
+          if (type==DIV_SYSTEM_PS2_SPU2) {
+            DivPlatformPS2* ps2=(DivPlatformPS2*)e->getDispatch(chan);
+            // both cores load the same samples, so each drops the same ones
+            dropped=ps2->getCore(0).reverbSamplesDropped();
+          } else {
+            dropped=((DivPlatformPS1*)e->getDispatch(chan))->reverbSamplesDropped();
+          }
         }
         ImGui::PushStyleColor(ImGuiCol_Text,uiColors[GUI_COLOR_LOGLEVEL_WARNING]);
         if (rs.warn&DivPlatformPS1::REVERB_WARN_CLAMPED) {

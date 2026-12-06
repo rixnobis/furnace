@@ -133,22 +133,25 @@ void FurnaceGUI::drawSampleWarning(DivSample* sample, int index, String &warnLoo
         MAX_RATE("SNES",dispatch->chipClock/8.0);
       }
       break;
-    case DIV_SYSTEM_PS1:
+    case DIV_SYSTEM_PS2_SPU2:
+    case DIV_SYSTEM_PS1: {
       // SPU ADPCM blocks are 28 samples: the loop flags sit on block boundaries
+      const char* spu=(system==DIV_SYSTEM_PS2_SPU2)?"PS2":"PS1";
       if (sample->loop) {
         if (sample->loopStart%28) {
-          String alignHint=fmt::sprintf(_("PS1: loop start must be a multiple of 28 (try with %d)"),sample->spuAlignHint(sample->loopStart));
+          String alignHint=fmt::sprintf(_("%s: loop start must be a multiple of 28 (try with %d)"),spu,sample->spuAlignHint(sample->loopStart));
           SAMPLE_WARN(warnLoopStart,alignHint);
         }
         if (sample->loopEnd%28) {
-          String alignHint=fmt::sprintf(_("PS1: loop end must be a multiple of 28 (try with %d)"),sample->spuAlignHint(sample->loopEnd));
+          String alignHint=fmt::sprintf(_("%s: loop end must be a multiple of 28 (try with %d)"),spu,sample->spuAlignHint(sample->loopEnd));
           SAMPLE_WARN(warnLoopEnd,alignHint);
         }
       }
       if (sample->samples%28) {
-        SAMPLE_WARN(warnLength,_("PS1: sample length will be padded to multiple of 28"));
+        SAMPLE_WARN(warnLength,fmt::sprintf(_("%s: sample length will be padded to multiple of 28"),spu));
       }
       break;
+    }
     case DIV_SYSTEM_QSOUND:
       if (sample->loop) {
         if (sample->depth==DIV_SAMPLE_DEPTH_QSOUND_ADPCM) {
@@ -2358,7 +2361,7 @@ void FurnaceGUI::drawSampleEdit() {
           if (e->song.system[i]==DIV_SYSTEM_GBA_DMA) {
             displayLoopHintsGBADMA=true;
           }
-          if (e->song.system[i]==DIV_SYSTEM_PS1) {
+          if (e->song.system[i]==DIV_SYSTEM_PS1 || e->song.system[i]==DIV_SYSTEM_PS2_SPU2) {
             displayLoopHintsPS1=true;
           }
         }

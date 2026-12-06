@@ -279,7 +279,7 @@ the channel count is stored in the file in order to allow Furnace to load files 
 - 0xf5: SID3 - 7 channels
 - 0xfc: Pong - 1 channel
 - 0xfd: Dummy System - 8 channels
-- 0xfe: reserved for development
+- 0xfe: reserved for development (this fork: PS2 SPU2 - 48 channels)
 - 0xff: reserved for development
 
 notes:

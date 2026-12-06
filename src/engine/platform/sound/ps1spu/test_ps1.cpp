@@ -32,6 +32,8 @@
 #include <vector>
 #include "../../../engine.h"
 #include "../../ps1.h"
+#include "../../ps2.h"
+#include "../../../../ta-log.h"
 #include "furIcons.h"
 
 // normally defined in main.cpp, which this harness replaces.
@@ -2090,6 +2092,164 @@ static int oscArm(DivEngine& e) {
   return fails?1:0;
 }
 
+
+// PS2 SPU2 as two PS1 cores (Board#2521): output rate 48 kHz; a 1 kHz tone sampled at 48 kHz
+// plays at 1 kHz on C-4 (in tune at the 48 kHz pitch scale); a voice on core 0 (channel 0) and one on core 1 (channel 24) each sound alone,
+// each stays silent when only the other plays, and together their output is the sum of the
+// two solo renders sample for sample.
+static int ps2Arm(DivEngine& e) {
+  const int srate=48000;
+  DivSample* s=newSample(srate,srate);
+  for (int i=0; i<srate; i++) s->data16[i]=(short)round(12000.0*sin(2.0*M_PI*1000.0*i/srate));
+  s->loop=true; s->loopStart=0; s->loopEnd=srate; s->loopMode=DIV_SAMPLE_LOOP_FORWARD;
+  int ss=addSample(e,s);
+  int ins=addPS1Ins(e,ss,false,false,false);
+  bool ok=true;
+  auto check=[&](const char* what, bool pass) {
+    printf("  %s: %s\n",what,pass?"OK":"FAIL");
+    if (!pass) ok=false;
+  };
+  const size_t frames=srate/2;
+  auto render=[&](bool on0, bool on24, std::vector<short>& L, std::vector<short>& R, int& rate) {
+    DivPlatformPS2 p;
+    p.init(&e,48,srate,DivConfig());
+    p.renderSamples(0);
+    rate=p.rate;
+    if (on0) { p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,ins)); p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108)); }
+    if (on24) { p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,24,ins)); p.dispatch(DivCommand(DIV_CMD_NOTE_ON,24,103)); }
+    L.assign(frames,0); R.assign(frames,0);
+    const size_t tickLen=srate/60;
+    short bl[tickLen], br[tickLen];
+    short* bufs[2]={bl,br};
+    for (size_t done=0; done<frames; done+=tickLen) {
+      p.tick(true);
+      size_t n=MIN(tickLen,frames-done);
+      p.acquire(bufs,n);
+      memcpy(&L[done],bl,n*sizeof(short));
+      memcpy(&R[done],br,n*sizeof(short));
+    }
+    p.quit();
+  };
+  std::vector<short> aL,aR,bL,bR,cL,cR,zL,zR;
+  int rA=0, rB=0, rC=0, rZ=0;
+  render(true,false,aL,aR,rA);
+  render(false,true,bL,bR,rB);
+  render(true,true,cL,cR,rC);
+  render(false,false,zL,zR,rZ);
+  printf("ps2: rate %d\n",rA);
+  check("output rate is 48000",rA==48000 && rB==48000 && rC==48000);
+  report("  core 0 alone: ",aL,aR,rA,"-");
+  report("  core 1 alone: ",bL,bR,rB,"-");
+  double ra=rmsOf(aL,1024,frames-1024), rb=rmsOf(bL,1024,frames-1024), rz=rmsOf(zL,0,frames);
+  auto zcHz=[&](const std::vector<short>& v) {
+    size_t c=0, f=0, l=0;
+    for (size_t i=1025; i<v.size(); i++) if (v[i-1]<0 && v[i]>=0) { if (!c) f=i; l=i; c++; }
+    return c>1?(double)(c-1)*srate/(double)(l-f):0.0;
+  };
+  double hz0=zcHz(aL);
+  printf("  core 0 C-4 plays at %.2f Hz\n",hz0);
+  check("C-4 on a 48 kHz 1 kHz tone plays at 1 kHz (+-1 Hz)",fabs(hz0-1000.0)<1.0);
+  check("core 0 voice sounds",ra>1000.0);
+  check("core 1 voice sounds",rb>1000.0);
+  check("no notes is silent",rz==0.0);
+  size_t mismatch=0;
+  for (size_t i=0; i<frames; i++) {
+    int sl=CLAMP((int)aL[i]+(int)bL[i],-32768,32767), sr=CLAMP((int)aR[i]+(int)bR[i],-32768,32767);
+    if (cL[i]!=sl || cR[i]!=sr) mismatch++;
+  }
+  printf("  both vs sum of solos: %u of %u frames differ\n",(unsigned)mismatch,(unsigned)frames);
+  check("both cores = core 0 + core 1",mismatch==0);
+  {
+    // poke: 0xd80 (main volume left) reaches core 0, 0x1d80 core 1, each in its own register pool
+    DivPlatformPS2 p;
+    p.init(&e,48,srate,DivConfig());
+    p.poke(0xd80,0x1234);
+    p.poke(0x1d80,0x2345);
+    unsigned short* r0=(unsigned short*)p.getCore(0).getRegisterPool();
+    unsigned short* r1=(unsigned short*)p.getCore(1).getRegisterPool();
+    unsigned int at=(0xd80-0xc00)>>1;
+    printf("  poke: core 0 reg d80=%04x, core 1 reg d80=%04x\n",r0[at],r1[at]);
+    check("poke 0xd80 writes core 0, 0x1d80 core 1",r0[at]==0x1234 && r1[at]==0x2345);
+    p.quit();
+  }
+  printf("ps2: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
+
+// ps2song <in.fur> <out.fur>: switches chip 0 of a PS1 song to the PS2 SPU2 (patterns kept,
+// on channels 1-24), saves it, loads the saved file back and checks the chip and channel count
+// survived the round trip.
+// hash of every pattern in channel c of subsong 0, by order index; c=-1 is the hash of an
+// all-empty channel
+static unsigned long long ps2ChanHash(DivEngine& e, int c) {
+  unsigned long long h=1469598103934665603ULL;
+  DivSubSong* s=e.song.subsong[0];
+  for (int o=0; o<s->ordersLen; o++) {
+    DivPattern* p=(c<0)?NULL:s->pat[c].getPattern(s->orders.ord[c][o],false);
+    for (int r=0; r<s->patLen; r++) for (int k=0; k<DIV_MAX_COLS; k++) {
+      h^=(unsigned short)(p?p->newData[r][k]:-1); h*=1099511628211ULL;
+    }
+  }
+  return h;
+}
+
+static int ps2SongArm(const char* inPath, const char* outPath) {
+  std::vector<unsigned char> song;
+  if (!fileBytes(inPath,song)) { printf("cannot open %s\n",inPath); return 1; }
+  DivEngine e;
+  e.preInit(true);
+  e.setAudio(DIV_AUDIO_DUMMY);
+  if (!e.init()) return 1;
+  unsigned char* b=new unsigned char[song.size()];
+  memcpy(b,song.data(),song.size());
+  if (!e.load(b,song.size(),inPath)) { printf("load failed\n"); return 1; }
+  if (e.song.system[0]!=DIV_SYSTEM_PS1) { printf("chip 0 is not PS1\n"); return 1; }
+  // a second chip with a marker note, so the check below can see whether its channels move
+  // with it when chip 0 grows from 24 to 48 channels
+  if (e.song.systemLen==1) {
+    if (!e.addSystem(DIV_SYSTEM_PS1)) { printf("addSystem failed\n"); return 1; }
+    DivPattern* mk=e.curSubSong->pat[e.song.systemChans[0]].getPattern(e.curSubSong->orders.ord[e.song.systemChans[0]][0],true);
+    mk->newData[0][DIV_PAT_NOTE]=60+37;
+  }
+  std::vector<unsigned long long> before;
+  for (int c=0; c<e.getTotalChannelCount(); c++) before.push_back(ps2ChanHash(e,c));
+  int oldChip0=e.song.systemChans[0];
+  if (!e.changeSystem(0,DIV_SYSTEM_PS2_SPU2,false)) { printf("changeSystem failed\n"); return 1; }
+  e.renderSamples();
+  SafeWriter* w=e.saveFur();
+  if (w==NULL) { printf("saveFur failed\n"); return 1; }
+  FILE* f=fopen(outPath,"wb");
+  if (f==NULL) { printf("cannot write %s\n",outPath); w->finish(); delete w; return 1; }
+  fwrite(w->getFinalBuf(),1,w->size(),f);
+  fclose(f);
+  w->finish(); delete w;
+  std::vector<unsigned char> back;
+  if (!fileBytes(outPath,back)) { printf("cannot reopen %s\n",outPath); return 1; }
+  DivEngine e2;
+  e2.preInit(true);
+  e2.setAudio(DIV_AUDIO_DUMMY);
+  if (!e2.init()) return 1;
+  unsigned char* b2=new unsigned char[back.size()];
+  memcpy(b2,back.data(),back.size());
+  if (!e2.load(b2,back.size(),outPath)) { printf("reload failed\n"); return 1; }
+  bool ok=e2.song.system[0]==DIV_SYSTEM_PS2_SPU2 && e2.song.systemChans[0]==48 && e2.getTotalChannelCount()==e.getTotalChannelCount();
+  // chip 0's old channels stay put, its new core-1 channels are empty, every later chip's
+  // channels are shifted by the growth and carry the same pattern data as before
+  int grow=48-oldChip0, moved=0;
+  for (int c=0; ok && c<(int)before.size(); c++) {
+    int n=c<oldChip0?c:c+grow;
+    if (ps2ChanHash(e2,n)!=before[c]) { printf("channel %d (now %d) changed in the round trip\n",c,n); ok=false; }
+    if (c>=oldChip0 && before[c]!=ps2ChanHash(e2,-1)) moved++;
+  }
+  for (int c=oldChip0; ok && c<48; c++) if (ps2ChanHash(e2,c)!=ps2ChanHash(e2,-1)) { printf("core 1 channel %d is not empty\n",c); ok=false; }
+  if (ok && moved==0) { printf("no later-chip channel carried data, the check saw nothing move\n"); ok=false; }
+  // init() starts the log-file thread; stop it, or exit() can block on its condition variable
+  finishLogFile();
+  printf("ps2song: wrote %s (%u bytes), reloaded chip 0 = %d with %d channels, %d in the song (converted song: %d): %s\n",outPath,(unsigned)back.size(),(int)e2.song.system[0],(int)e2.song.systemChans[0],e2.getTotalChannelCount(),e.getTotalChannelCount(),ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
 int main(int argc, char** argv) {
   const char* mode=argc>1?argv[1]:"on";
   if (strcmp(mode,"spu")==0) return spuArm(argc>2?argv[2]:"/tmp",argc>3?argv[3]:NULL);
@@ -2101,6 +2261,11 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"xmedge")==0) return xmEdgeArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"xmrel")==0) return xmRelArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
+  if (strcmp(mode,"ps2song")==0) {
+    if (argc<4) { printf("usage: ps1spu_test ps2song <in.fur> <out.fur>\n"); return 1; }
+    return ps2SongArm(argv[2],argv[3]);
+  }
+  if (strcmp(mode,"ps2")==0) { DivEngine e; return ps2Arm(e); }
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
   if (strcmp(mode,"osc")==0) {
     DivEngine e;
