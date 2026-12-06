@@ -821,6 +821,7 @@ src/engine/config.cpp
 src/engine/configEngine.cpp
 src/engine/dispatchContainer.cpp
 src/engine/engine.cpp
+src/engine/daw.cpp
 src/engine/export.cpp
 src/engine/exportDef.cpp
 src/engine/fileOpsIns.cpp

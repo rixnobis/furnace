@@ -32,6 +32,7 @@
 #include <vector>
 #include "../../../engine.h"
 #include "../../ps1.h"
+#include "../../../daw.h"
 #include "furIcons.h"
 
 // normally defined in main.cpp, which this harness replaces.
@@ -2090,6 +2091,82 @@ static int oscArm(DivEngine& e) {
   return fails?1:0;
 }
 
+
+// DAW view round trip (Board#2259): for a span with slide, vibrato and volume-slide commands,
+// clearing the span's effect cells and writing DivDAW::quantise(forward(span)) back must play
+// the same per-tick curve. Run twice: the song's own compat flags, then linear pitch flipped.
+static int dawArm(const char* songPath) {
+  std::vector<unsigned char> song;
+  if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
+  int fails=0;
+  std::vector<int> pitch0;
+  for (int pass=0; pass<2; pass++) {
+    DivEngine e;
+    e.preInit(true);
+    e.setAudio(DIV_AUDIO_DUMMY);
+    if (!e.init()) return 1;
+    unsigned char* b=new unsigned char[song.size()];
+    memcpy(b,song.data(),song.size());
+    if (!e.load(b,song.size(),songPath)) { printf("load failed\n"); return 1; }
+    if (pass==1) e.song.compatFlags.linearPitch=e.song.compatFlags.linearPitch?0:1;
+    // first channel with a note in order 0, and that note's row
+    int chan=-1, row=-1;
+    for (int c=0; c<24 && chan<0; c++) {
+      DivPattern* p=e.curPat[c].getPattern(e.curOrders->ord[c][0],false);
+      for (int r=0; r+8<e.curSubSong->patLen; r++) {
+        short n=p->newData[r][DIV_PAT_NOTE];
+        if (n>=0 && n<180) { chan=c; row=r; break; }
+      }
+    }
+    if (chan<0) { printf("no note in order 0\n"); return 1; }
+    const int rows=8;
+    const int ticks=rows*MAX(1,(int)e.curSubSong->speeds.val[0]);
+    if (e.curPat[chan].effectCols<1) e.curPat[chan].effectCols=1;
+    DivPattern* p=e.curPat[chan].getPattern(e.curOrders->ord[chan][0],true);
+    DivDAW::clearEffects(&e,chan,0,row,rows);
+    std::vector<DAWCmd> orig={{0,row+1,0,0x01,0x08},{0,row+3,0,0x04,0x46},{0,row+5,0,0x0a,0x0f}};
+    DivDAW::apply(&e,chan,orig);
+    DAWCurve ref, again, bare, rt;
+    bool okRef=DivDAW::forward(&e,chan,0,row,ticks,ref);
+    bool okAgain=DivDAW::forward(&e,chan,0,row,ticks,again);
+    DivDAW::clearEffects(&e,chan,0,row,rows);
+    bool okBare=DivDAW::forward(&e,chan,0,row,ticks,bare);
+    // the contract is reachable: writing the original commands back restores the curve
+    DAWCurve back;
+    DivDAW::apply(&e,chan,orig);
+    bool okBack=DivDAW::forward(&e,chan,0,row,ticks,back);
+    DivDAW::clearEffects(&e,chan,0,row,rows);
+    std::vector<DAWCmd> q=DivDAW::quantise(&e,chan,0,row,ref);
+    DivDAW::apply(&e,chan,q);
+    bool okRt=DivDAW::forward(&e,chan,0,row,ticks,rt);
+    (void)p;
+    auto diff=[&](const DAWCurve& a, const DAWCurve& c) {
+      int d=0;
+      for (int t=0; t<a.ticks(); t++) if (a.pitch[t]!=c.pitch[t] || a.volL[t]!=c.volL[t] || a.volR[t]!=c.volR[t]) d++;
+      return d;
+    };
+    int written=0;
+    for (int t=0; t<ref.ticks(); t++) if (ref.pitch[t]>=0) written++;
+    printf("pass %d (linearPitch=%d): chan %d row %d, %d ticks, pitch written on %d\n",pass,e.song.compatFlags.linearPitch,chan,row,ticks,written);
+    bool fwdOK=okRef && okAgain && okBare && okBack && okRt;
+    printf("  forward completed all five spans: %s\n",fwdOK?"OK":"FAIL");
+    printf("  original commands written back restore the curve: %s\n",diff(ref,back)==0?"OK":"FAIL");
+    printf("  forward is deterministic (same commands, same curve): %s\n",diff(ref,again)==0?"OK":"FAIL");
+    printf("  the commands move the curve (bare span differs on %d ticks): %s\n",diff(ref,bare),diff(ref,bare)>0?"OK":"FAIL");
+    printf("  round trip: quantise wrote %d commands, curve differs on %d of %d ticks: %s\n",(int)q.size(),diff(ref,rt),ticks,diff(ref,rt)==0?"OK":"FAIL");
+    if (pass==0) pitch0=ref.pitch;
+    else {
+      int d=0;
+      for (int t=0; t<ref.ticks() && t<(int)pitch0.size(); t++) if (pitch0[t]!=ref.pitch[t]) d++;
+      printf("  the flipped flag changes the pitch curve on %d ticks: %s\n",d,d>0?"OK":"FAIL");
+      if (d==0) fails++;
+    }
+    if (!fwdOK || diff(ref,again)!=0 || diff(ref,bare)==0 || diff(ref,back)!=0 || written==0 || diff(ref,rt)!=0) fails++;
+  }
+  printf("daw: %s\n",fails?"FAIL":"PASS");
+  return fails?1:0;
+}
+
 int main(int argc, char** argv) {
   const char* mode=argc>1?argv[1]:"on";
   if (strcmp(mode,"spu")==0) return spuArm(argc>2?argv[2]:"/tmp",argc>3?argv[3]:NULL);
@@ -2101,6 +2178,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"xmedge")==0) return xmEdgeArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"xmrel")==0) return xmRelArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
+  if (strcmp(mode,"daw")==0) return dawArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
   if (strcmp(mode,"osc")==0) {
     DivEngine e;
