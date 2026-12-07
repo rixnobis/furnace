@@ -57,6 +57,46 @@ bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWC
   return complete;
 }
 
+bool DivDAW::tickMap(DivEngine* e, int maxTicks, std::vector<DAWTick>& out) {
+  out.clear();
+  if (e->curSubSong->ordersLen<1 || maxTicks<1) return false;
+  e->stop();
+  e->repeatPattern=false;
+  e->setOrder(0);
+  e->synchronizedSoft([&]() {
+    e->curOrder=0;
+    e->freelance=false;
+    e->playing=false;
+    e->extValuePresent=false;
+    e->remainingLoops=-1;
+    e->playSub(false,0);
+    unsigned int rows=e->dawRowCount;
+    // nextTick() reports the wrap a few ticks before the last row ends, so the end is the first
+    // row start on a row already played (the loop), or playback stopping (FFxx)
+    std::vector<bool> seen((size_t)DIV_MAX_PATTERNS*DIV_MAX_ROWS,false);
+    for (int t=0; t<maxTicks; t++) {
+      e->nextTick();
+      if (!e->playing) break;
+      DAWTick k;
+      k.order=e->prevOrder;
+      k.row=e->prevRow;
+      k.rowStart=(e->dawRowCount!=rows);
+      rows=e->dawRowCount;
+      if (k.rowStart) {
+        size_t at=(size_t)k.order*DIV_MAX_ROWS+k.row;
+        if (seen[at]) break;
+        seen[at]=true;
+      }
+      out.push_back(k);
+    }
+    e->remainingLoops=-1;
+    e->playing=false;
+    e->freelance=false;
+    e->extValuePresent=false;
+  });
+  return !out.empty();
+}
+
 std::vector<DAWCmd> DivDAW::quantise(DivEngine* e, int chan, int order, int row, const DAWCurve& target) {
   (void)e; (void)chan; (void)order; (void)row; (void)target;
   return {};

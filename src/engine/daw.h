@@ -16,6 +16,14 @@ struct DAWCurve {
   int ticks() const { return (int)pitch.size(); }
 };
 
+// One playback tick of the subsong: the order and row playing, and whether the row starts on
+// this tick. Built from playback itself, so speed changes, grooves and jumps land where the
+// replayer puts them.
+struct DAWTick {
+  int order, row;
+  bool rowStart;
+};
+
 // One effect cell: column `col` of `chan` at (order, row).
 struct DAWCmd {
   int order, row, col;
@@ -24,6 +32,11 @@ struct DAWCmd {
 
 class DivDAW {
   public:
+    // Plays the current subsong from its start, without audio, until a row plays a second time
+    // (the loop), playback stops, or `maxTicks` ticks have passed, one entry per tick. Any system. The engine must be stopped and is
+    // left stopped. Returns false if nothing played.
+    static bool tickMap(DivEngine* e, int maxTicks, std::vector<DAWTick>& out);
+
     // Plays the current subsong from (order, row) for `ticks` ticks without audio output and
     // records `chan`'s curve. Channel state at the span start is whatever playback reaches
     // there from the start of the order. The engine must be stopped and is left stopped.

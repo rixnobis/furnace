@@ -2254,6 +2254,91 @@ static int ps2SongArm(const char* inPath, const char* outPath) {
 // DAW view round trip (Board#2259): for a span with slide, vibrato and volume-slide commands,
 // clearing the span's effect cells and writing DivDAW::quantise(forward(span)) back must play
 // the same per-tick curve. Run twice: the song's own compat flags, then linear pitch flipped.
+// DAW view tick map: against the engine's own timestamp walk, and against a speed change
+// written into the song, which must move exactly the rows after it.
+static int dawMapArm(const char* songPath) {
+  std::vector<unsigned char> song;
+  if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
+  DivEngine e;
+  e.preInit(true);
+  e.setAudio(DIV_AUDIO_DUMMY);
+  if (!e.init()) return 1;
+  unsigned char* b=new unsigned char[song.size()];
+  memcpy(b,song.data(),song.size());
+  if (!e.load(b,song.size(),songPath)) { printf("load failed\n"); return 1; }
+  int fails=0;
+  std::vector<DAWTick> m;
+  bool ok=DivDAW::tickMap(&e,1<<24,m);
+  int starts=0;
+  for (const DAWTick& k: m) if (k.rowStart) starts++;
+  e.calcSongTimestamps();
+  printf("dawmap: %d ticks, %d row starts; engine walk: %d ticks, %d rows\n",(int)m.size(),starts,(int)e.curSubSong->ts.totalTicks,e.curSubSong->ts.totalRows);
+  {
+    // per-row lengths that differ from the first row's, for the report
+    int first=0; while (first<(int)m.size() && m[first].order==m[0].order && m[first].row==m[0].row) first++;
+    int odd=0, len=0;
+    for (size_t i=0; i<=m.size(); i++) {
+      if (i>0 && (i==m.size() || m[i].rowStart)) {
+        if (len!=first && odd<6) {
+          int ro=m[i-1].order, rr=m[i-1].row;
+          printf("  row %d.%d lasts %d ticks (row 0: %d); effects on it:",ro,rr,len,first);
+          for (int c=0; c<e.getTotalChannelCount(); c++) {
+            DivPattern* pp=e.curPat[c].getPattern(e.curOrders->ord[c][ro],false);
+            for (int x=0; x<e.curPat[c].effectCols; x++) if (pp->newData[rr][DIV_PAT_FX(x)]>=0) printf(" ch%d %02X%02X",c,pp->newData[rr][DIV_PAT_FX(x)],pp->newData[rr][DIV_PAT_FXVAL(x)]&0xff);
+          }
+          printf("\n");
+          odd++;
+        }
+        len=0;
+      }
+      len++;
+    }
+  }
+  if (!ok || m.empty() || !m[0].rowStart || m[0].order!=0 || m[0].row!=0) { printf("  first tick is not order 0 row 0 starting: FAIL\n"); fails++; }
+  // the walk (DivSong::calcTimestamps) counts the song's last row at the speed before that
+  // row's own 09xx/0Fxx (seen on keynote: 12 ticks where playback plays 9); the map follows
+  // playback, so the totals may differ by exactly that row's change
+  int lastLen=0, prevLen=0;
+  {
+    int i=(int)m.size()-1;
+    while (i>=0 && !m[i].rowStart) { lastLen++; i--; }
+    if (i>=0) lastLen++;
+    i--;
+    while (i>=0 && !m[i].rowStart) { prevLen++; i--; }
+    if (i>=0) prevLen++;
+  }
+  long long dTicks=(long long)e.curSubSong->ts.totalTicks-(long long)m.size();
+  bool totals=(starts==e.curSubSong->ts.totalRows) && (dTicks==0 || dTicks==prevLen-lastLen);
+  printf("  rows equal the walk, ticks differ by %lld (last row %d ticks, the row before %d): %s\n",dTicks,lastLen,prevLen,totals?"OK":"FAIL");
+  if (!totals) fails++;
+  // every tick that is not a row start continues the row before it
+  int bad=0;
+  for (size_t i=1; i<m.size(); i++) if (!m[i].rowStart && (m[i].order!=m[i-1].order || m[i].row!=m[i-1].row)) bad++;
+  printf("  ticks inside a row keep its position (%d breaks): %s\n",bad,bad?"FAIL":"OK");
+  if (bad) fails++;
+  // speed change: 0F03 on row 4 of order 0, channel 0; rows 4.. of order 0 must last 3 ticks
+  auto rowLen=[&](const std::vector<DAWTick>& mm, int ord, int row) {
+    int n=0;
+    for (const DAWTick& k: mm) if (k.order==ord && k.row==row) n++;
+    return n;
+  };
+  int before4=rowLen(m,0,4), before3=rowLen(m,0,3);
+  if (e.curPat[0].effectCols<1) e.curPat[0].effectCols=1;
+  DivPattern* p=e.curPat[0].getPattern(e.curOrders->ord[0][0],true);
+  int col=e.curPat[0].effectCols-1;
+  p->newData[4][DIV_PAT_FX(col)]=0x0f;
+  p->newData[4][DIV_PAT_FXVAL(col)]=3;
+  std::vector<DAWTick> m2;
+  DivDAW::tickMap(&e,1<<24,m2);
+  int after4=rowLen(m2,0,4), after5=rowLen(m2,0,5), after3=rowLen(m2,0,3);
+  bool spd=(after4==3 && after5==3 && after3==before3 && before4!=3);
+  printf("  0F03 on row 4: row 3 %d->%d ticks, row 4 %d->%d, row 5 ->%d: %s\n",before3,after3,before4,after4,after5,spd?"OK":"FAIL");
+  if (!spd) fails++;
+  printf("dawmap: %s\n",fails?"FAIL":"PASS");
+  finishLogFile();
+  return fails?1:0;
+}
+
 static int dawArm(const char* songPath) {
   std::vector<unsigned char> song;
   if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
@@ -2344,6 +2429,7 @@ int main(int argc, char** argv) {
     return ps2SongArm(argv[2],argv[3]);
   }
   if (strcmp(mode,"ps2")==0) { DivEngine e; return ps2Arm(e); }
+  if (strcmp(mode,"dawmap")==0) return dawMapArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"daw")==0) return dawArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
   if (strcmp(mode,"osc")==0) {
