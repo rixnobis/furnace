@@ -2518,6 +2518,79 @@ static int dawEditArm(const char* songPath) {
   return fails?1:0;
 }
 
+// DAW view note length: shortening a note inside its row (ECxx) and across rows (off + EDxx)
+// shows in the roll, changes playback from that tick on and not before, and restoring the
+// original end gives back the pattern byte for byte.
+static int dawLenArm(const char* songPath) {
+  std::vector<unsigned char> song;
+  if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
+  DivEngine e;
+  e.preInit(true);
+  e.setAudio(DIV_AUDIO_DUMMY);
+  if (!e.init()) return 1;
+  unsigned char* b=new unsigned char[song.size()];
+  memcpy(b,song.data(),song.size());
+  if (!e.load(b,song.size(),songPath)) { printf("load failed\n"); return 1; }
+  int fails=0;
+  const int chan=0;
+  std::vector<DAWTick> m;
+  std::vector<DAWNote> notes;
+  std::vector<DAWMark> marks;
+  DivDAW::tickMap(&e,1<<24,m);
+  DivDAW::rollNotes(&e,m,chan,notes,marks);
+  if (notes.size()<3) { printf("dawlen: too few notes\n"); return 1; }
+  // empty the second note's cell so the first note runs two rows
+  DAWNote a=notes[0], nx=notes[1];
+  DivPattern* q=e.curPat[chan].getPattern(e.curOrders->ord[chan][nx.order],true);
+  q->newData[nx.row][DIV_PAT_NOTE]=-1;
+  q->newData[nx.row][DIV_PAT_INS]=-1;
+  q->newData[nx.row][DIV_PAT_VOL]=-1;
+  DivDAW::tickMap(&e,1<<24,m);
+  DivDAW::rollNotes(&e,m,chan,notes,marks);
+  a=notes[0];
+  DivPattern* p=e.curPat[chan].getPattern(e.curOrders->ord[chan][a.order],true);
+  std::vector<short> snapP(&p->newData[0][0],&p->newData[0][0]+DIV_MAX_ROWS*DIV_MAX_COLS);
+  std::vector<short> snapQ(&q->newData[0][0],&q->newData[0][0]+DIV_MAX_ROWS*DIV_MAX_COLS);
+  auto same=[&]() {
+    return memcmp(snapP.data(),&p->newData[0][0],snapP.size()*sizeof(short))==0 && memcmp(snapQ.data(),&q->newData[0][0],snapQ.size()*sizeof(short))==0;
+  };
+  int rs=a.start; while (rs>0 && !m[rs].rowStart) rs--;
+  DAWCurve ref;
+  int span=a.end-rs;
+  DivDAW::forward(&e,chan,m[rs].order,m[rs].row,span,ref);
+  printf("dawlen: chan %d note %d at %.2X:%.2X, ticks %d-%d\n",chan,a.note,a.order,a.row,a.start,a.end);
+  const int ends[]={a.start+7,a.start+17};
+  for (int end: ends) {
+    bool ok=DivDAW::setNoteEnd(&e,m,chan,a,end);
+    std::vector<DAWTick> m2;
+    DivDAW::tickMap(&e,1<<24,m2);
+    DivDAW::rollNotes(&e,m2,chan,notes,marks);
+    DAWNote got; bool f=false;
+    for (const DAWNote& x: notes) if (x.order==a.order && x.row==a.row) { got=x; f=true; }
+    bool rollOK=f && got.end==end;
+    // playback: the voice registers and its KON/KOFF bits match the uncut note before `end` and differ from it on
+    DAWCurve c;
+    DivDAW::forward(&e,chan,m[rs].order,m[rs].row,span,c);
+    int firstDiff=-1;
+    for (int t=0; t<span; t++) if (c.volL[t]!=ref.volL[t] || c.volR[t]!=ref.volR[t] || c.pitch[t]!=ref.pitch[t] || c.keyOn[t]!=ref.keyOn[t] || c.keyOff[t]!=ref.keyOff[t]) { firstDiff=t; break; }
+    int want=end-rs;
+    bool playOK=(firstDiff==want);
+    bool back=f && DivDAW::setNoteEnd(&e,m2,chan,got,a.end);
+    bool restored=back && same();
+    printf("  end at tick %d: %s, roll end %d: %s; playback first differs %d ticks into the row (want %d): %s; restore byte for byte: %s\n",end,ok?"written":"refused",f?got.end:-1,rollOK?"OK":"FAIL",firstDiff,want,playOK?"OK":"FAIL",restored?"OK":"FAIL");
+    if (!ok || !rollOK || !playOK || !restored) fails++;
+  }
+  // refused: past the next note
+  DivDAW::tickMap(&e,1<<24,m);
+  DivDAW::rollNotes(&e,m,chan,notes,marks);
+  bool ref1=!DivDAW::setNoteEnd(&e,m,chan,notes[0],notes[1].start+1);
+  printf("  end past the next note is refused and writes nothing: %s\n",(ref1 && same())?"OK":"FAIL");
+  if (!ref1 || !same()) fails++;
+  printf("dawlen: %s\n",fails?"FAIL":"PASS");
+  finishLogFile();
+  return fails?1:0;
+}
+
 static int dawArm(const char* songPath) {
   std::vector<unsigned char> song;
   if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
@@ -2610,6 +2683,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"ps2")==0) { DivEngine e; return ps2Arm(e); }
   if (strcmp(mode,"dawnotes")==0) return dawNotesArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"dawedit")==0) return dawEditArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
+  if (strcmp(mode,"dawlen")==0) return dawLenArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"dawmap")==0) return dawMapArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"daw")==0) return dawArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);

@@ -13,6 +13,8 @@ class DivEngine;
 // written since playback started.
 struct DAWCurve {
   std::vector<int> pitch, volL, volR;
+  // 1 on the ticks the platform wrote this voice's bit to key on (KON) or key off (KOFF)
+  std::vector<char> keyOn, keyOff;
   int ticks() const { return (int)pitch.size(); }
 };
 
@@ -68,6 +70,14 @@ class DivDAW {
     // honoured under delayBehavior, or the channel is at the maximum effect columns with none free
     // for the EDxx (below the maximum it adds one).
     static bool moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, const DAWNote& n, int to, short note);
+
+    // Sets where note `n` (one of rollNotes over `map`) stops sounding to tick `end`: removes the
+    // cut or off that ends it now (ECxx in its row, or an off/release cell timed to n.end), then
+    // writes ECxx in the note's own row when `end` falls inside it, else an off cell (with EDxx
+    // for the offset) in the row playing at `end`. `end` at the next note's start writes no end
+    // at all. Returns false and writes nothing when `end` is not after the note's start, is past
+    // the next note, lands on an occupied cell, or needs a delay/cut the song would ignore.
+    static bool setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan, const DAWNote& n, int end);
 
     // Plays the current subsong from (order, row) for `ticks` ticks without audio output and
     // records `chan`'s curve. Channel state at the span start is whatever playback reaches

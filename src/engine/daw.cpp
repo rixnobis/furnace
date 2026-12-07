@@ -7,6 +7,8 @@ bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWC
   out.pitch.assign(ticks,-1);
   out.volL.assign(ticks,-1);
   out.volR.assign(ticks,-1);
+  out.keyOn.assign(ticks,0);
+  out.keyOff.assign(ticks,0);
   if (e->song.systemLen<1 || e->song.system[0]!=DIV_SYSTEM_PS1) return false;
   if (chan<0 || chan>=24 || chan>=e->getTotalChannelCount()) return false;
   if (order<0 || order>=e->curSubSong->ordersLen || ticks<0) return false;
@@ -27,18 +29,26 @@ bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWC
     disp->toggleRegisterDump(true);
     disp->getRegisterWrites().clear();
     int pv=-1, lv=-1, rv=-1;
+    bool kon=false, koff=false;
+    // KON at 18Ah:188h and KOFF at 18Eh:18Ch, one bit per voice
+    const unsigned int bitAddr=(chan<16)?0:2;
+    const unsigned int bit=1u<<(chan&15);
     auto take=[&]() {
       std::vector<DivRegWrite>& writes=disp->getRegisterWrites();
       for (DivRegWrite& w: writes) {
         if (w.addr==base) lv=w.val&0xffff;
         else if (w.addr==base+2) rv=w.val&0xffff;
         else if (w.addr==base+4) pv=w.val&0xffff;
+        else if (w.addr==0x188+bitAddr && (w.val&bit)) kon=true;
+        else if (w.addr==0x18c+bitAddr && (w.val&bit)) koff=true;
       }
       writes.clear();
     };
     // seeking to the row plays the order from its start: that state is the span's start
     e->playSub(false,row);
     take();
+    kon=false;
+    koff=false;
     int t=0;
     for (; t<ticks; t++) {
       bool wrapped=e->nextTick();
@@ -47,6 +57,10 @@ bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWC
       out.pitch[t]=pv;
       out.volL[t]=lv;
       out.volR[t]=rv;
+      out.keyOn[t]=kon;
+      out.keyOff[t]=koff;
+      kon=false;
+      koff=false;
     }
     complete=(t==ticks);
     disp->toggleRegisterDump(false);
@@ -214,6 +228,104 @@ bool DivDAW::moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, c
     if (dCol>=e->curPat[chan].effectCols) e->curPat[chan].effectCols=dCol+1;
     dst->newData[dRow][DIV_PAT_FX(dCol)]=0xed;
     dst->newData[dRow][DIV_PAT_FXVAL(dCol)]=delay;
+  }
+  return true;
+}
+
+bool DivDAW::setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan, const DAWNote& n, int end) {
+  if (chan<0 || chan>=e->getTotalChannelCount()) return false;
+  const int total=(int)map.size();
+  if (end<=n.start || end>total) return false;
+  std::vector<DAWNote> notes;
+  std::vector<DAWMark> marks;
+  rollNotes(e,map,chan,notes,marks);
+  // the next note on the channel bounds how far the end can go
+  int nextStart=total;
+  for (const DAWNote& x: notes) if (x.start>n.start && x.start<nextStart) nextStart=x.start;
+  if (end>nextStart) return false;
+  std::vector<int> len;
+  rowLengths(map,len);
+  const int policy=e->song.compatFlags.delayBehavior;
+  auto honoured=[&](int v, int rowTicks) {
+    if (v<=0) return false;
+    if (policy==0) return v<rowTicks;
+    if (policy==1) return v<=rowTicks;
+    return true;
+  };
+  const int cols=e->curPat[chan].effectCols;
+  auto patAt=[&](int order) { return e->curPat[chan].getPattern(e->curOrders->ord[chan][order],true); };
+  auto rowStartOf=[&](int t) { while (t>0 && !map[t].rowStart) t--; return t; };
+  auto fxCol=[&](DivPattern* p, int row, short fx) {
+    for (int x=0; x<cols; x++) if (p->newData[row][DIV_PAT_FX(x)]==fx) return x;
+    return -1;
+  };
+  // plan the new terminator before touching anything
+  const int ownStart=rowStartOf(n.start);
+  DivPattern* own=patAt(n.order);
+  int tOrd=-1, tRow=-1, tCol=-1, tVal=0;
+  bool useCut=false;
+  if (end<nextStart) {
+    if (end<ownStart+len[ownStart]) {
+      useCut=true;
+      tOrd=n.order; tRow=n.row; tVal=end-ownStart;
+      if (!honoured(tVal,len[ownStart])) return false;
+      tCol=fxCol(own,n.row,0xec);
+      if (tCol<0) for (int x=0; x<cols && tCol<0; x++) if (own->newData[n.row][DIV_PAT_FX(x)]<0) tCol=x;
+      if (tCol<0 && cols<DIV_MAX_EFFECTS) tCol=cols;
+      if (tCol<0) return false;
+    } else {
+      int rs=rowStartOf(end);
+      tOrd=map[rs].order; tRow=map[rs].row; tVal=end-rs;
+      DivPattern* p=patAt(tOrd);
+      short d=p->newData[tRow][DIV_PAT_NOTE];
+      if (d>=0 && d!=DIV_NOTE_NULL_PAT) {
+        // only the off that ends this note today may sit there
+        bool ownOff=(d==DIV_NOTE_OFF || d==DIV_NOTE_REL) && rs+((fxCol(p,tRow,0xed)>=0)?p->newData[tRow][DIV_PAT_FXVAL(fxCol(p,tRow,0xed))]:0)==n.end;
+        if (!ownOff) return false;
+      }
+      if (tVal>0) {
+        if (!honoured(tVal,len[rs])) return false;
+        tCol=fxCol(p,tRow,0xed);
+        if (tCol<0) for (int x=0; x<cols && tCol<0; x++) if (p->newData[tRow][DIV_PAT_FX(x)]<0) tCol=x;
+        if (tCol<0 && cols<DIV_MAX_EFFECTS) tCol=cols;
+        if (tCol<0) return false;
+      }
+    }
+  }
+  // remove the current terminator: ECxx in the note's row, or an off/release timed to n.end
+  int ec=fxCol(own,n.row,0xec);
+  if (ec>=0) {
+    own->newData[n.row][DIV_PAT_FX(ec)]=-1;
+    own->newData[n.row][DIV_PAT_FXVAL(ec)]=-1;
+  }
+  for (int t=n.start+1; t<=n.end && t<total; t++) {
+    if (!map[t].rowStart) continue;
+    DivPattern* p=patAt(map[t].order);
+    short d=p->newData[map[t].row][DIV_PAT_NOTE];
+    if (d!=DIV_NOTE_OFF && d!=DIV_NOTE_REL) continue;
+    int ed=fxCol(p,map[t].row,0xed);
+    int at=t+((ed>=0)?p->newData[map[t].row][DIV_PAT_FXVAL(ed)]:0);
+    if (at!=n.end) continue;
+    p->newData[map[t].row][DIV_PAT_NOTE]=-1;
+    if (ed>=0) {
+      p->newData[map[t].row][DIV_PAT_FX(ed)]=-1;
+      p->newData[map[t].row][DIV_PAT_FXVAL(ed)]=-1;
+    }
+  }
+  // write the new one
+  if (tOrd>=0) {
+    DivPattern* p=patAt(tOrd);
+    if (tCol>=e->curPat[chan].effectCols) e->curPat[chan].effectCols=tCol+1;
+    if (useCut) {
+      p->newData[tRow][DIV_PAT_FX(tCol)]=0xec;
+      p->newData[tRow][DIV_PAT_FXVAL(tCol)]=tVal;
+    } else {
+      p->newData[tRow][DIV_PAT_NOTE]=DIV_NOTE_OFF;
+      if (tVal>0) {
+        p->newData[tRow][DIV_PAT_FX(tCol)]=0xed;
+        p->newData[tRow][DIV_PAT_FXVAL(tCol)]=tVal;
+      }
+    }
   }
   return true;
 }
