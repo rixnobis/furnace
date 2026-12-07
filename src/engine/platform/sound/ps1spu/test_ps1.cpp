@@ -2339,6 +2339,83 @@ static int dawMapArm(const char* songPath) {
   return fails?1:0;
 }
 
+// DAW view note timing: EDxx placement in DivDAW::rollNotes against the tick where playback
+// actually moves the channel's pitch register, under two delay policies.
+static int dawNotesArm(const char* songPath) {
+  std::vector<unsigned char> song;
+  if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
+  DivEngine e;
+  e.preInit(true);
+  e.setAudio(DIV_AUDIO_DUMMY);
+  if (!e.init()) return 1;
+  unsigned char* b=new unsigned char[song.size()];
+  memcpy(b,song.data(),song.size());
+  if (!e.load(b,song.size(),songPath)) { printf("load failed\n"); return 1; }
+  int fails=0;
+  // channel 0, order 0: the first note row whose note differs from the note before it
+  const int chan=0;
+  DivPattern* p=e.curPat[chan].getPattern(e.curOrders->ord[chan][0],true);
+  short prev=-1;
+  int row=-1;
+  for (int r=0; r<e.curSubSong->patLen; r++) {
+    short n=p->newData[r][DIV_PAT_NOTE];
+    if (n<0 || n>=180) continue;
+    if (prev>=0 && n!=prev) { row=r; break; }
+    prev=n;
+  }
+  if (row<0) { printf("no pitch change in order 0\n"); return 1; }
+  e.curPat[chan].effectCols++;
+  const int col=e.curPat[chan].effectCols-1;
+  // first tick, from the row start over two rows' span, where the channel's pitch register
+  // holds `target` (the delayed note's pitch); -1 if it never does
+  int target=-1;
+  auto pitchTick=[&](int& rowTicks) {
+    std::vector<DAWTick> m;
+    DivDAW::tickMap(&e,1<<24,m);
+    rowTicks=0;
+    for (const DAWTick& k: m) if (k.order==0 && k.row==row) rowTicks++;
+    DAWCurve c;
+    if (!DivDAW::forward(&e,chan,0,row,rowTicks*2,c)) return -2;
+    if (target<0) target=c.pitch[rowTicks-1];
+    for (int t=0; t<rowTicks*2; t++) if (c.pitch[t]==target) return t;
+    return -1;
+  };
+  auto rollStart=[&]() {
+    std::vector<DAWTick> m;
+    DivDAW::tickMap(&e,1<<24,m);
+    std::vector<DAWNote> notes;
+    std::vector<DAWMark> marks;
+    DivDAW::rollNotes(&e,m,chan,notes,marks);
+    int rs=-1;
+    for (int t=0; t<(int)m.size(); t++) if (m[t].rowStart && m[t].order==0 && m[t].row==row) { rs=t; break; }
+    for (const DAWNote& n: notes) if (n.order==0 && n.row==row) return n.start-rs;
+    return -1000;
+  };
+  int len=0;
+  int base=pitchTick(len);
+  int baseRoll=rollStart();
+  printf("dawnotes: chan %d row %d (%d ticks): no delay -> pitch settles at tick %d, roll start +%d\n",chan,row,len,base,baseRoll);
+  if (base<0 || baseRoll!=0) { printf("  baseline: FAIL\n"); fails++; }
+  struct Case { int policy, val; };
+  const Case cases[]={{2,5},{0,5},{0,len},{1,len},{1,len+1},{2,len+3}};
+  for (const Case& c: cases) {
+    e.song.compatFlags.delayBehavior=c.policy;
+    p->newData[row][DIV_PAT_FX(col)]=0xed;
+    p->newData[row][DIV_PAT_FXVAL(col)]=c.val;
+    int l2=0;
+    int play=pitchTick(l2);
+    int roll=rollStart();
+    // the roll puts the note where playback first plays its pitch, and leaves out a note that
+    // playback never plays (rollStart returns -1000 for a missing note)
+    bool ok=(play>=0) ? (roll==play-base) : (roll==-1000);
+    printf("  delayBehavior %d, ED%.2X: playback first plays the note at %d, roll start +%d: %s\n",c.policy,c.val,play,roll,ok?"OK":"FAIL");
+    if (!ok) fails++;
+  }
+  printf("dawnotes: %s\n",fails?"FAIL":"PASS");
+  finishLogFile();
+  return fails?1:0;
+}
+
 static int dawArm(const char* songPath) {
   std::vector<unsigned char> song;
   if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
@@ -2429,6 +2506,7 @@ int main(int argc, char** argv) {
     return ps2SongArm(argv[2],argv[3]);
   }
   if (strcmp(mode,"ps2")==0) { DivEngine e; return ps2Arm(e); }
+  if (strcmp(mode,"dawnotes")==0) return dawNotesArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"dawmap")==0) return dawMapArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"daw")==0) return dawArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);

@@ -24,6 +24,21 @@ struct DAWTick {
   bool rowStart;
 };
 
+// A note as the roll draws it: the tick it starts (after EDxx) and ends (next note, off,
+// release or ECxx on the channel, in play order), and the cell that wrote it.
+// A note that a later note replaces on the tick it would start is left out: it never sounds.
+struct DAWNote {
+  int start, end;
+  short note;
+  int order, row;
+};
+
+// A per-channel event drawn as a marker: 0Cxx retrigger, 90xx-92xx sample offset.
+struct DAWMark {
+  int tick;
+  short fx, val;
+};
+
 // One effect cell: column `col` of `chan` at (order, row).
 struct DAWCmd {
   int order, row, col;
@@ -36,6 +51,14 @@ class DivDAW {
     // (the loop), playback stops, or `maxTicks` ticks have passed, one entry per tick. Any system. The engine must be stopped and is
     // left stopped. Returns false if nothing played.
     static bool tickMap(DivEngine* e, int maxTicks, std::vector<DAWTick>& out);
+
+    // For each row-start tick of `map`, the number of ticks that row plays; 0 elsewhere.
+    static void rowLengths(const std::vector<DAWTick>& map, std::vector<int>& out);
+
+    // `chan`'s notes and markers over `map`. EDxx/ECxx follow the song's delayBehavior
+    // compat flag the way playback.cpp does: 0 ignores values >= the row's ticks, 1 values
+    // greater than it, 2 none.
+    static void rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, std::vector<DAWNote>& notes, std::vector<DAWMark>& marks);
 
     // Plays the current subsong from (order, row) for `ticks` ticks without audio output and
     // records `chan`'s curve. Channel state at the span start is whatever playback reaches

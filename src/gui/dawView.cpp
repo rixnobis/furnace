@@ -30,6 +30,8 @@ namespace {
     std::vector<DAWTick> map;
     // first tick of each order as played, -1 = not reached
     std::vector<int> orderStart, orderEnd;
+    // for a row-start tick: how many ticks that row plays
+    std::vector<int> rowLen;
     DivSubSong* builtFor=NULL;
     int builtOrders=-1;
     // 0 = fit the whole song to the window on the next frame
@@ -67,6 +69,7 @@ void FurnaceGUI::drawDAWView() {
       int n=e->curSubSong->ordersLen;
       dv.orderStart.assign(n,-1);
       dv.orderEnd.assign(n,-1);
+      DivDAW::rowLengths(dv.map,dv.rowLen);
       for (int t=0; t<(int)dv.map.size(); t++) {
         int o=dv.map[t].order;
         if (o<0 || o>=n) continue;
@@ -110,7 +113,29 @@ void FurnaceGUI::drawDAWView() {
     if (ImGui::BeginChild("DAWTimeline",ImVec2(0,timelineH),true,ImGuiWindowFlags_HorizontalScrollbar)) {
       ImDrawList* dl=ImGui::GetWindowDrawList();
       ImVec2 origin=ImGui::GetCursorScreenPos();
-      ImGui::Dummy(ImVec2(width,laneH*(float)chans));
+      const float markH=ImGui::GetTextLineHeight();
+      ImGui::Dummy(ImVec2(width,markH+laneH*(float)chans));
+      // song-flow effects on any channel: 0Bxx jump, 0Dxx break, FFxx stop
+      for (int t=0; t<(int)dv.map.size(); t++) {
+        const DAWTick& k=dv.map[t];
+        if (!k.rowStart) continue;
+        String what;
+        for (int c=0; c<chans; c++) {
+          DivPattern* p=e->curPat[c].getPattern(e->curOrders->ord[c][k.order],false);
+          for (int x=0; x<e->curPat[c].effectCols; x++) {
+            short fx=p->newData[k.row][DIV_PAT_FX(x)], fv=p->newData[k.row][DIV_PAT_FXVAL(x)];
+            if (fx==0x0b || fx==0x0d || fx==0xff) what+=fmt::sprintf("%s%.2X%.2X",what.empty()?"":" ",fx,fv<0?0:fv);
+          }
+        }
+        if (what.empty()) continue;
+        // the marker sits at the end of the row, where the jump takes effect
+        float x=origin.x+nameW+px*(float)(t+dv.rowLen[t]);
+        dl->AddTriangleFilled(ImVec2(x-4.0f*dpiScale,origin.y),ImVec2(x+4.0f*dpiScale,origin.y),ImVec2(x,origin.y+markH),textCol);
+        if (ImGui::IsMouseHoveringRect(ImVec2(x-5.0f*dpiScale,origin.y),ImVec2(x+5.0f*dpiScale,origin.y+markH)) && ImGui::IsWindowHovered()) {
+          ImGui::SetTooltip(_("%.2X:%.2X %s"),k.order,k.row,what.c_str());
+        }
+      }
+      origin.y+=markH;
       for (int c=0; c<chans; c++) {
         float y0=origin.y+laneH*(float)c;
         if (c==dv.chan) dl->AddRectFilled(ImVec2(origin.x,y0),ImVec2(origin.x+width,y0+laneH),selCol);
@@ -138,24 +163,11 @@ void FurnaceGUI::drawDAWView() {
     // off or release on that channel in play order.
     if (ImGui::BeginChild("DAWRoll",ImVec2(0,0),true,ImGuiWindowFlags_HorizontalScrollbar)) {
       ImDrawList* dl=ImGui::GetWindowDrawList();
-      struct RollNote { int start, end; short note; };
-      std::vector<RollNote> notes;
+      std::vector<DAWNote> notes;
+      std::vector<DAWMark> marks;
+      DivDAW::rollNotes(e,dv.map,dv.chan,notes,marks);
       short lo=179, hi=0;
-      int open=-1;
-      for (int t=0; t<(int)dv.map.size(); t++) {
-        const DAWTick& k=dv.map[t];
-        if (!k.rowStart) continue;
-        DivPattern* p=e->curPat[dv.chan].getPattern(e->curOrders->ord[dv.chan][k.order],false);
-        short n=p->newData[k.row][DIV_PAT_NOTE];
-        if (n<0 || n==DIV_NOTE_NULL_PAT || n==DIV_MACRO_REL) continue;
-        if (open>=0) { notes[open].end=t; open=-1; }
-        if (n<180) {
-          notes.push_back({t,(int)dv.map.size(),n});
-          open=(int)notes.size()-1;
-          lo=MIN(lo,n);
-          hi=MAX(hi,n);
-        }
-      }
+      for (const DAWNote& rn: notes) { lo=MIN(lo,rn.note); hi=MAX(hi,rn.note); }
       if (notes.empty()) {
         ImGui::Text(_("%s has no notes."),e->getChannelShortName(dv.chan));
       } else {
@@ -182,14 +194,32 @@ void FurnaceGUI::drawDAWView() {
           lastX=x;
           dl->AddLine(ImVec2(x,origin.y),ImVec2(x,origin.y+h),ordStart?textCol:gridCol,ordStart?1.5f:1.0f);
         }
-        for (const RollNote& rn: notes) {
+        for (const DAWNote& rn: notes) {
           float y=origin.y+h-noteH*(float)(rn.note-lo+1);
           ImVec2 a(origin.x+nameW+px*(float)rn.start,y);
           ImVec2 b(origin.x+nameW+px*(float)rn.end,y+noteH);
           dl->AddRectFilled(a,b,clipColor(rn.note),1.0f);
           if (ImGui::IsMouseHoveringRect(a,b) && ImGui::IsWindowHovered()) {
-            const DAWTick& k=dv.map[rn.start];
-            ImGui::SetTooltip(_("%s at %.2X:%.2X, %d ticks"),noteName(rn.note),k.order,k.row,rn.end-rn.start);
+            ImGui::SetTooltip(_("%s at %.2X:%.2X, %d ticks"),noteName(rn.note),rn.order,rn.row,rn.end-rn.start);
+            // click: put the pattern cursor on the cell that wrote this note
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+              setOrder(rn.order);
+              cursor.xCoarse=dv.chan;
+              cursor.xFine=0;
+              cursor.y=rn.row;
+              cursor.order=rn.order;
+              selStart=cursor;
+              selEnd=cursor;
+              updateScroll(rn.row);
+            }
+          }
+        }
+        // per-channel markers along the bottom: 0Cxx retrigger, 90xx-92xx sample offset
+        for (const DAWMark& m: marks) {
+          float x=origin.x+nameW+px*(float)m.tick;
+          dl->AddTriangleFilled(ImVec2(x,origin.y+h-6.0f*dpiScale),ImVec2(x-3.0f*dpiScale,origin.y+h),ImVec2(x+3.0f*dpiScale,origin.y+h),textCol);
+          if (ImGui::IsMouseHoveringRect(ImVec2(x-4.0f*dpiScale,origin.y+h-7.0f*dpiScale),ImVec2(x+4.0f*dpiScale,origin.y+h)) && ImGui::IsWindowHovered()) {
+            ImGui::SetTooltip("%.2X%.2X",m.fx,m.val);
           }
         }
       }
