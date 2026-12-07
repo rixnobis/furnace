@@ -2416,6 +2416,108 @@ static int dawNotesArm(const char* songPath) {
   return fails?1:0;
 }
 
+// DAW view editing: moving a note in time and pitch writes cells that play it there, a move
+// back restores the pattern byte for byte, and a refused move writes nothing.
+static int dawEditArm(const char* songPath) {
+  std::vector<unsigned char> song;
+  if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
+  DivEngine e;
+  e.preInit(true);
+  e.setAudio(DIV_AUDIO_DUMMY);
+  if (!e.init()) return 1;
+  unsigned char* b=new unsigned char[song.size()];
+  memcpy(b,song.data(),song.size());
+  if (!e.load(b,song.size(),songPath)) { printf("load failed\n"); return 1; }
+  int fails=0;
+  const int chan=0;
+  // keynote's channel 0 uses every effect column it has on row 0: the move must add one
+  const int colsBefore=e.curPat[chan].effectCols;
+  DivPattern* p=e.curPat[chan].getPattern(e.curOrders->ord[chan][0],true);
+  std::vector<short> orig(&p->newData[0][0],&p->newData[0][0]+DIV_MAX_ROWS*DIV_MAX_COLS);
+  auto same=[&]() { return memcmp(orig.data(),&p->newData[0][0],orig.size()*sizeof(short))==0; };
+  std::vector<DAWTick> m;
+  DivDAW::tickMap(&e,1<<24,m);
+  std::vector<DAWNote> notes;
+  std::vector<DAWMark> marks;
+  DivDAW::rollNotes(&e,m,chan,notes,marks);
+  // the first note of order 0 whose next note is at least 8 ticks later and not on the next row
+  int pick=-1;
+  for (int i=0; i+1<(int)notes.size(); i++) {
+    if (notes[i].order!=0) continue;
+    if (notes[i+1].start-notes[i].start>=8) { pick=i; break; }
+  }
+  if (pick<0) { printf("dawedit: no note to move\n"); return 1; }
+  DAWNote n=notes[pick];
+  const int to=n.start+5;
+  const short newNote=n.note+2;
+  printf("dawedit: chan %d note %d at %.2X:%.2X tick %d -> tick %d, note %d\n",chan,n.note,n.order,n.row,n.start,to,newNote);
+  bool moved=DivDAW::moveNote(&e,m,chan,n,to,newNote);
+  std::vector<DAWTick> m2;
+  DivDAW::tickMap(&e,1<<24,m2);
+  DivDAW::rollNotes(&e,m2,chan,notes,marks);
+  bool found=false;
+  for (const DAWNote& x: notes) if (x.start==to && x.note==newNote) found=true;
+  printf("  move: %s, roll shows the note at tick %d: %s\n",moved?"done":"refused",to,found?"OK":"FAIL");
+  printf("  effect columns %d -> %d (row %d had %s free)\n",colsBefore,e.curPat[chan].effectCols,n.row,e.curPat[chan].effectCols>colsBefore?"none":"one");
+  if (!moved || !found) fails++;
+  // playback: the moved note's pitch first appears at `to` (pitch register, same instrument)
+  DAWCurve before, after;
+  int tStart=n.start;
+  // span from the source row start through the moved start
+  int rs=tStart; while (rs>0 && !m[rs].rowStart) rs--;
+  int span=to-rs+2;
+  DivDAW::forward(&e,chan,m[rs].order,m[rs].row,span,after);
+  int target=after.pitch[span-1], first=-1;
+  for (int t=0; t<span; t++) if (after.pitch[t]==target) { first=t; break; }
+  bool playOK=(first==to-rs);
+  printf("  playback: the new pitch %.4X first appears %d ticks into the row (want %d): %s\n",target,first,to-rs,playOK?"OK":"FAIL");
+  if (!playOK) fails++;
+  // move back
+  DAWNote back;
+  bool gotBack=false;
+  for (const DAWNote& x: notes) if (x.start==to && x.note==newNote) { back=x; gotBack=true; }
+  bool undone=gotBack && DivDAW::moveNote(&e,m2,chan,back,n.start,n.note);
+  printf("  move back restores the pattern byte for byte: %s\n",(undone && same())?"OK":"FAIL");
+  if (!undone || !same()) fails++;
+  // refused: onto the next note's own start (an occupied cell)
+  DivDAW::tickMap(&e,1<<24,m);
+  DivDAW::rollNotes(&e,m,chan,notes,marks);
+  bool refused=!DivDAW::moveNote(&e,m,chan,notes[pick],notes[pick+1].start,n.note);
+  printf("  move onto an occupied cell is refused and writes nothing: %s\n",(refused && same())?"OK":"FAIL");
+  if (!refused || !same()) fails++;
+  // across rows: empty the next row's cell, move the note into it 3 ticks late, then back
+  {
+    DAWNote a=notes[pick], nx=notes[pick+1];
+    DivPattern* q=e.curPat[chan].getPattern(e.curOrders->ord[chan][nx.order],true);
+    q->newData[nx.row][DIV_PAT_NOTE]=-1;
+    q->newData[nx.row][DIV_PAT_INS]=-1;
+    q->newData[nx.row][DIV_PAT_VOL]=-1;
+    std::vector<short> snap(&p->newData[0][0],&p->newData[0][0]+DIV_MAX_ROWS*DIV_MAX_COLS);
+    std::vector<short> snapQ(&q->newData[0][0],&q->newData[0][0]+DIV_MAX_ROWS*DIV_MAX_COLS);
+    DivDAW::tickMap(&e,1<<24,m);
+    DivDAW::rollNotes(&e,m,chan,notes,marks);
+    int nxStart=-1;
+    for (int t=0; t<(int)m.size(); t++) if (m[t].rowStart && m[t].order==nx.order && m[t].row==nx.row) { nxStart=t; break; }
+    for (const DAWNote& x: notes) if (x.order==a.order && x.row==a.row) a=x;
+    bool mv=nxStart>=0 && DivDAW::moveNote(&e,m,chan,a,nxStart+3,a.note);
+    DivDAW::tickMap(&e,1<<24,m2);
+    DivDAW::rollNotes(&e,m2,chan,notes,marks);
+    DAWNote got; bool f2=false;
+    for (const DAWNote& x: notes) if (x.start==nxStart+3 && x.note==a.note && x.order==nx.order && x.row==nx.row) { got=x; f2=true; }
+    bool srcEmpty=true;
+    for (const DAWNote& x: notes) if (x.order==a.order && x.row==a.row) srcEmpty=false;
+    printf("  across rows: moved into %.2X:%.2X at tick %d (row start %d + 3): %s, source cell empty: %s\n",nx.order,nx.row,nxStart+3,nxStart,f2?"OK":"FAIL",srcEmpty?"OK":"FAIL");
+    if (!mv || !f2 || !srcEmpty) fails++;
+    bool bk=f2 && DivDAW::moveNote(&e,m2,chan,got,a.start,a.note);
+    bool eq=memcmp(snap.data(),&p->newData[0][0],snap.size()*sizeof(short))==0 && memcmp(snapQ.data(),&q->newData[0][0],snapQ.size()*sizeof(short))==0;
+    printf("  across rows, move back restores the pattern byte for byte: %s\n",(bk && eq)?"OK":"FAIL");
+    if (!bk || !eq) fails++;
+  }
+  printf("dawedit: %s\n",fails?"FAIL":"PASS");
+  finishLogFile();
+  return fails?1:0;
+}
+
 static int dawArm(const char* songPath) {
   std::vector<unsigned char> song;
   if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
@@ -2507,6 +2609,7 @@ int main(int argc, char** argv) {
   }
   if (strcmp(mode,"ps2")==0) { DivEngine e; return ps2Arm(e); }
   if (strcmp(mode,"dawnotes")==0) return dawNotesArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
+  if (strcmp(mode,"dawedit")==0) return dawEditArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"dawmap")==0) return dawMapArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"daw")==0) return dawArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);

@@ -60,6 +60,15 @@ class DivDAW {
     // greater than it, 2 none.
     static void rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, std::vector<DAWNote>& notes, std::vector<DAWMark>& marks);
 
+    // Moves note `n` (one of rollNotes over `map`) to start at tick `to` with value `note`: the
+    // note, instrument and volume go to `chan`'s cell in the row playing at `to`, with an EDxx
+    // when `to` is not that row's first tick, and leave the old cell along with its EDxx. Other
+    // effects stay in their rows. Writes the pattern, so every order using it changes. Returns
+    // false and writes nothing when the target cell already holds a note, the delay would not be
+    // honoured under delayBehavior, or the channel is at the maximum effect columns with none free
+    // for the EDxx (below the maximum it adds one).
+    static bool moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, const DAWNote& n, int to, short note);
+
     // Plays the current subsong from (order, row) for `ticks` ticks without audio output and
     // records `chan`'s curve. Channel state at the span start is whatever playback reaches
     // there from the start of the order. The engine must be stopped and is left stopped.

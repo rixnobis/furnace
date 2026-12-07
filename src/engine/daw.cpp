@@ -164,6 +164,60 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
   }
 }
 
+bool DivDAW::moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, const DAWNote& n, int to, short note) {
+  if (chan<0 || chan>=e->getTotalChannelCount()) return false;
+  if (to<0 || to>=(int)map.size() || note<0 || note>=180) return false;
+  int t0=to;
+  while (t0>0 && !map[t0].rowStart) t0--;
+  if (!map[t0].rowStart) return false;
+  std::vector<int> len;
+  rowLengths(map,len);
+  const int delay=to-t0;
+  const int policy=e->song.compatFlags.delayBehavior;
+  if (delay>0 && ((policy==0 && delay>=len[t0]) || (policy==1 && delay>len[t0]))) return false;
+  const int dOrd=map[t0].order, dRow=map[t0].row;
+  const int cols=e->curPat[chan].effectCols;
+  DivPattern* src=e->curPat[chan].getPattern(e->curOrders->ord[chan][n.order],true);
+  DivPattern* dst=e->curPat[chan].getPattern(e->curOrders->ord[chan][dOrd],true);
+  const bool same=(src==dst && n.row==dRow);
+  short d=dst->newData[dRow][DIV_PAT_NOTE];
+  if (!same && d>=0 && d!=DIV_NOTE_NULL_PAT) return false;
+  // the EDxx column: the source's own when the cell stays, else an existing ED or an empty one
+  auto edCol=[&](DivPattern* p, int row) {
+    for (int x=0; x<cols; x++) if (p->newData[row][DIV_PAT_FX(x)]==0xed) return x;
+    return -1;
+  };
+  int dCol=edCol(dst,dRow);
+  if (delay>0 && dCol<0) {
+    for (int x=0; x<cols && dCol<0; x++) if (dst->newData[dRow][DIV_PAT_FX(x)]<0) dCol=x;
+    // none free: add a column, as the pattern editor would, up to the maximum
+    if (dCol<0 && cols<DIV_MAX_EFFECTS) dCol=cols;
+    if (dCol<0) return false;
+  }
+  if (!same && delay==0 && dCol>=0) {
+    // a delay already in the target row would move the note off `to`
+    return false;
+  }
+  short ins=src->newData[n.row][DIV_PAT_INS], vol=src->newData[n.row][DIV_PAT_VOL];
+  int sCol=edCol(src,n.row);
+  src->newData[n.row][DIV_PAT_NOTE]=-1;
+  src->newData[n.row][DIV_PAT_INS]=-1;
+  src->newData[n.row][DIV_PAT_VOL]=-1;
+  if (sCol>=0) {
+    src->newData[n.row][DIV_PAT_FX(sCol)]=-1;
+    src->newData[n.row][DIV_PAT_FXVAL(sCol)]=-1;
+  }
+  dst->newData[dRow][DIV_PAT_NOTE]=note;
+  dst->newData[dRow][DIV_PAT_INS]=ins;
+  dst->newData[dRow][DIV_PAT_VOL]=vol;
+  if (delay>0) {
+    if (dCol>=e->curPat[chan].effectCols) e->curPat[chan].effectCols=dCol+1;
+    dst->newData[dRow][DIV_PAT_FX(dCol)]=0xed;
+    dst->newData[dRow][DIV_PAT_FXVAL(dCol)]=delay;
+  }
+  return true;
+}
+
 std::vector<DAWCmd> DivDAW::quantise(DivEngine* e, int chan, int order, int row, const DAWCurve& target) {
   (void)e; (void)chan; (void)order; (void)row; (void)target;
   return {};

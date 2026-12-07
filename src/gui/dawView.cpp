@@ -24,6 +24,7 @@
 #include "gui.h"
 #include "../engine/daw.h"
 #include <imgui.h>
+#include <math.h>
 
 namespace {
   struct DAWViewState {
@@ -41,6 +42,9 @@ namespace {
     // selected channel's register curve over the whole song (PS1 only), -1 = not built
     DAWCurve curve;
     int curveChan=-1;
+    // a note being dragged in the roll
+    bool dragging=false;
+    DAWNote dragFrom;
   };
   DAWViewState dv;
 
@@ -215,9 +219,42 @@ void FurnaceGUI::drawDAWView() {
               selStart=cursor;
               selEnd=cursor;
               updateScroll(rn.row);
+              if (!playing) {
+                dv.dragging=true;
+                dv.dragFrom=rn;
+              }
             }
           }
         }
+        // drag: the note follows the mouse on the tick grid; release writes it back through
+        // DivDAW::moveNote, which refuses an occupied cell or a delay the song would ignore
+        if (dv.dragging) {
+          // relative to where the button went down, so a click without a drag moves nothing
+          ImVec2 mp=ImGui::GetMousePos();
+          ImVec2 down=ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left];
+          int to=dv.dragFrom.start+(int)floorf((mp.x-down.x)/px+0.5f);
+          int nn=dv.dragFrom.note+(int)floorf((down.y-mp.y)/noteH+0.5f);
+          to=CLAMP(to,0,(int)dv.map.size()-1);
+          nn=CLAMP(nn,0,179);
+          int dur=dv.dragFrom.end-dv.dragFrom.start;
+          float y=origin.y+h-noteH*(float)(nn-lo+1);
+          dl->AddRect(ImVec2(origin.x+nameW+px*(float)to,y),ImVec2(origin.x+nameW+px*(float)(to+dur),y+noteH),textCol,1.0f,0,2.0f);
+          ImGui::SetTooltip(_("%s at tick %d"),noteName(nn),to);
+          if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            dv.dragging=false;
+            if (!playing && (to!=dv.dragFrom.start || nn!=dv.dragFrom.note)) {
+              prepareUndo(GUI_UNDO_PATTERN_EDIT);
+              if (DivDAW::moveNote(e,dv.map,dv.chan,dv.dragFrom,to,(short)nn)) {
+                makeUndo(GUI_UNDO_PATTERN_EDIT);
+                MARK_MODIFIED;
+                dv.stale=true;
+              } else {
+                showError(_("can't move the note there: the cell holds a note, the delay would be ignored, or no effect column is free"));
+              }
+            }
+          }
+        }
+
         // per-channel markers along the bottom: 0Cxx retrigger, 90xx-92xx sample offset
         for (const DAWMark& m: marks) {
           float x=origin.x+nameW+px*(float)m.tick;
