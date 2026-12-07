@@ -38,6 +38,9 @@ namespace {
     float pxPerTick=0.0f;
     int chan=0;
     bool stale=true;
+    // selected channel's register curve over the whole song (PS1 only), -1 = not built
+    DAWCurve curve;
+    int curveChan=-1;
   };
   DAWViewState dv;
 
@@ -79,6 +82,7 @@ void FurnaceGUI::drawDAWView() {
       dv.builtFor=e->curSubSong;
       dv.builtOrders=n;
       dv.stale=false;
+      dv.curveChan=-1;
     }
     int chans=e->getTotalChannelCount();
     if (dv.chan>=chans) dv.chan=0;
@@ -220,6 +224,62 @@ void FurnaceGUI::drawDAWView() {
           dl->AddTriangleFilled(ImVec2(x,origin.y+h-6.0f*dpiScale),ImVec2(x-3.0f*dpiScale,origin.y+h),ImVec2(x+3.0f*dpiScale,origin.y+h),textCol);
           if (ImGui::IsMouseHoveringRect(ImVec2(x-4.0f*dpiScale,origin.y+h-7.0f*dpiScale),ImVec2(x+4.0f*dpiScale,origin.y+h)) && ImGui::IsWindowHovered()) {
             ImGui::SetTooltip("%.2X%.2X",m.fx,m.val);
+          }
+        }
+
+        // automation lanes: what playback wrote to this channel's voice, tick by tick
+        if (dv.curveChan!=dv.chan && !playing) {
+          unsigned char ord=e->getOrder();
+          DivDAW::forward(e,dv.chan,0,0,(int)dv.map.size(),dv.curve);
+          e->setOrder(ord);
+          dv.curveChan=dv.chan;
+        }
+        if (dv.curveChan==dv.chan) {
+          const float laneHt=ImGui::GetTextLineHeight()*2.5f;
+          // lane 0: pitch register; lane 1: volume, (L+R)/2 of fixed-mode values (bit 15 clear),
+          // sweep-mode writes left as gaps
+          auto vol=[&](int t) {
+            int l=dv.curve.volL[t], r=dv.curve.volR[t];
+            if (l<0 || r<0 || (l&0x8000) || (r&0x8000)) return -1;
+            l&=0x7fff; r&=0x7fff;
+            if (l&0x4000) l=0x8000-l;
+            if (r&0x4000) r=0x8000-r;
+            return (l+r)/2;
+          };
+          for (int lane=0; lane<2; lane++) {
+            int vmin=0x7fffffff, vmax=-1;
+            for (int t=0; t<dv.curve.ticks(); t++) {
+              int v=lane?vol(t):dv.curve.pitch[t];
+              if (v<0) continue;
+              vmin=MIN(vmin,v); vmax=MAX(vmax,v);
+            }
+            ImVec2 lo=ImGui::GetCursorScreenPos();
+            ImGui::Dummy(ImVec2(width,laneHt));
+            dl->AddRect(ImVec2(lo.x+nameW,lo.y),ImVec2(lo.x+width,lo.y+laneHt),gridCol);
+            dl->AddText(lo,textCol,lane?_("volume"):_("pitch"));
+            if (vmax<0) continue;
+            if (vmax==vmin) vmax=vmin+1;
+            float prevX=0, prevY=0;
+            bool have=false;
+            for (int t=0; t<dv.curve.ticks(); t++) {
+              int v=lane?vol(t):dv.curve.pitch[t];
+              if (v<0) { have=false; continue; }
+              float x=lo.x+nameW+px*(float)t;
+              float y=lo.y+laneHt-1.0f-(laneHt-2.0f)*(float)(v-vmin)/(float)(vmax-vmin);
+              // steps: hold the previous value until this tick, then move
+              if (have) {
+                dl->AddLine(ImVec2(prevX,prevY),ImVec2(x,prevY),textCol);
+                if (y!=prevY) dl->AddLine(ImVec2(x,prevY),ImVec2(x,y),textCol);
+              }
+              prevX=x; prevY=y; have=true;
+            }
+            if (ImGui::IsMouseHoveringRect(ImVec2(lo.x+nameW,lo.y),ImVec2(lo.x+width,lo.y+laneHt)) && ImGui::IsWindowHovered()) {
+              int t=(int)((ImGui::GetMousePos().x-lo.x-nameW)/px);
+              if (t>=0 && t<dv.curve.ticks() && t<(int)dv.map.size()) {
+                int v=lane?vol(t):dv.curve.pitch[t];
+                if (v>=0) ImGui::SetTooltip(_("%.2X:%.2X tick %d: %.4X"),dv.map[t].order,dv.map[t].row,t,v);
+              }
+            }
           }
         }
       }
