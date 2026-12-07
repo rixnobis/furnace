@@ -339,6 +339,10 @@ void FurnaceGUI::doAction(int what) {
     case GUI_ACTION_WINDOW_PAT_MANAGER:
       nextWindow=GUI_WINDOW_PAT_MANAGER;
       break;
+    case GUI_ACTION_WINDOW_DAW_VIEW:
+      // the same key flips between the grid and the DAW view
+      nextWindow=(curWindow==GUI_WINDOW_DAW_VIEW)?GUI_WINDOW_PATTERN:GUI_WINDOW_DAW_VIEW;
+      break;
     case GUI_ACTION_WINDOW_SYS_MANAGER:
       nextWindow=GUI_WINDOW_SYS_MANAGER;
       break;
@@ -461,6 +465,9 @@ void FurnaceGUI::doAction(int what) {
           break;
         case GUI_WINDOW_REGISTER_VIEW:
           regViewOpen=false;
+          break;
+        case GUI_WINDOW_DAW_VIEW:
+          dawViewOpen=false;
           break;
         case GUI_WINDOW_LOG:
           logOpen=false;

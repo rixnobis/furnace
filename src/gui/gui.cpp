@@ -5655,7 +5655,7 @@ bool FurnaceGUI::loop() {
           if (ImGui::MenuItem(_("orders"),BIND_FOR(GUI_ACTION_WINDOW_ORDERS),ordersOpen)) ordersOpen=!ordersOpen;
           if (ImGui::MenuItem(_("pattern"),BIND_FOR(GUI_ACTION_WINDOW_PATTERN),patternOpen)) patternOpen=!patternOpen;
           if (ImGui::MenuItem(_("pattern manager"),BIND_FOR(GUI_ACTION_WINDOW_PAT_MANAGER),patManagerOpen)) patManagerOpen=!patManagerOpen;
-          if (ImGui::MenuItem(_("DAW view"),NULL,dawViewOpen)) dawViewOpen=!dawViewOpen;
+          if (ImGui::MenuItem(_("DAW view"),BIND_FOR(GUI_ACTION_WINDOW_DAW_VIEW),dawViewOpen)) dawViewOpen=!dawViewOpen;
           if (ImGui::MenuItem(_("mixer"),BIND_FOR(GUI_ACTION_WINDOW_MIXER),mixerOpen)) mixerOpen=!mixerOpen;
           if (ImGui::MenuItem(_("compatibility flags"),BIND_FOR(GUI_ACTION_WINDOW_COMPAT_FLAGS),compatFlagsOpen)) compatFlagsOpen=!compatFlagsOpen;
           ImGui::EndMenu();
