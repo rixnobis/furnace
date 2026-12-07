@@ -45,8 +45,29 @@ namespace {
     // a note being dragged in the roll
     bool dragging=false;
     DAWNote dragFrom;
+    // content hash of every channel's patterns in the order list, checked every few frames, so
+    // edits made elsewhere (pattern editor, undo) rebuild the map and the lanes
+    unsigned long long songHash=0;
+    int hashCountdown=0;
   };
   DAWViewState dv;
+
+  unsigned long long patternHash(DivEngine* e) {
+    unsigned long long h=1469598103934665603ULL;
+    int chans=e->getTotalChannelCount();
+    for (int c=0; c<chans; c++) {
+      h^=(unsigned long long)e->curPat[c].effectCols; h*=1099511628211ULL;
+      for (int o=0; o<e->curSubSong->ordersLen; o++) {
+        int pat=e->curOrders->ord[c][o];
+        h^=(unsigned long long)pat; h*=1099511628211ULL;
+        DivPattern* p=e->curPat[c].data[pat];
+        if (p==NULL) continue;
+        const short* d=&p->newData[0][0];
+        for (int i=0; i<e->curSubSong->patLen*DIV_MAX_COLS; i++) { h^=(unsigned short)d[i]; h*=1099511628211ULL; }
+      }
+    }
+    return h;
+  }
 
   ImU32 clipColor(int pat) {
     float h=(float)((pat*37)%256)/256.0f;
@@ -67,6 +88,14 @@ void FurnaceGUI::drawDAWView() {
   ImGui::SetNextWindowSize(ImVec2(900.0f*dpiScale,520.0f*dpiScale),ImGuiCond_FirstUseEver);
   if (ImGui::Begin("DAW View",&dawViewOpen,globalWinFlags,_("DAW View"))) {
     if (dv.builtFor!=e->curSubSong || dv.builtOrders!=e->curSubSong->ordersLen) dv.stale=true;
+    if (--dv.hashCountdown<=0) {
+      dv.hashCountdown=15;
+      unsigned long long hh=patternHash(e);
+      if (hh!=dv.songHash) {
+        dv.songHash=hh;
+        dv.stale=true;
+      }
+    }
     bool playing=e->isPlaying();
     if (dv.stale && !playing) {
       // tickMap plays the song from the top without audio; put the position back afterwards
@@ -87,6 +116,8 @@ void FurnaceGUI::drawDAWView() {
       dv.builtOrders=n;
       dv.stale=false;
       dv.curveChan=-1;
+      dv.songHash=patternHash(e);
+      logD("DAW view: tick map rebuilt, %d ticks",(int)dv.map.size());
     }
     int chans=e->getTotalChannelCount();
     if (dv.chan>=chans) dv.chan=0;
