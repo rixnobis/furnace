@@ -644,7 +644,9 @@ enum FurnaceGUIWindows {
   GUI_WINDOW_REF_PLAYER,
   GUI_WINDOW_MULTI_INS_SETUP,
   GUI_WINDOW_BACKUPS_MANAGER,
-  GUI_WINDOW_SPOILER
+  GUI_WINDOW_SPOILER,
+  // ours
+  GUI_WINDOW_DAW_VIEW
 };
 
 enum FurnaceGUIMobileScenes {
@@ -2543,6 +2545,8 @@ class FurnaceGUI {
   bool mixerOpen, debugOpen, inspectorOpen, oscOpen, volMeterOpen, statsOpen, compatFlagsOpen;
   bool pianoOpen, notesOpen, tunerOpen, spectrumOpen, channelsOpen, regViewOpen, logOpen, effectListOpen, chanOscOpen;
   bool subSongsOpen, findOpen, spoilerOpen, patManagerOpen, sysManagerOpen, clockOpen, speedOpen;
+  // ours
+  bool dawViewOpen=false;
   bool groovesOpen, xyOscOpen, memoryOpen, csPlayerOpen, cvOpen, userPresetsOpen, refPlayerOpen;
   bool multiInsSetupOpen, backupsManagerOpen;
 
@@ -3347,6 +3351,7 @@ class FurnaceGUI {
   void drawPatManager();
   void drawSysManager();
   void drawRegView();
+  void drawDAWView();
   void drawAbout();
   void drawIntro(double introTime, bool monitor=false);
   void drawSettings();

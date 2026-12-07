@@ -53,6 +53,8 @@ bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWC
     e->playing=false;
     e->freelance=false;
     e->extValuePresent=false;
+    // the silent pass leaves the chips where the span ended (notes held); clear them
+    e->reset();
   });
   return complete;
 }
@@ -93,6 +95,8 @@ bool DivDAW::tickMap(DivEngine* e, int maxTicks, std::vector<DAWTick>& out) {
     e->playing=false;
     e->freelance=false;
     e->extValuePresent=false;
+    // the silent pass leaves the chips where the span ended (notes held); clear them
+    e->reset();
   });
   return !out.empty();
 }
