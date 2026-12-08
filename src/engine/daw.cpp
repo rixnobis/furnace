@@ -134,6 +134,7 @@ bool DivDAW::tickMap(DivEngine* e, int maxTicks, std::vector<DAWTick>& out) {
       k.order=e->prevOrder;
       k.row=e->prevRow;
       k.rowStart=(e->dawRowCount!=rows);
+      k.rowSpeed=k.rowStart?e->dawRowSpeed:0;
       rows=e->dawRowCount;
       if (k.rowStart) {
         size_t at=(size_t)k.order*DIV_MAX_ROWS+k.row;
@@ -199,7 +200,7 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
     for (int x=0; x<cols; x++) {
       short fx=p->newData[row][DIV_PAT_FX(x)], fv=p->newData[row][DIV_PAT_FXVAL(x)];
       if (fv<0) fv=0;
-      if (fx==0xec && dawCutOk(policy,fv,map[at].speed)) cut=fv;
+      if (fx==0xec && dawCutOk(policy,fv,(phase==1)?map[at].rowSpeed:map[at].speed)) cut=fv;
       else if (fx==0x0c || fx==0x90 || fx==0x91 || fx==0x92) marks.push_back({at,fx,fv});
     }
     short n=p->newData[row][DIV_PAT_NOTE];
@@ -227,7 +228,7 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
     int delay=0;
     for (int x=0; x<cols; x++) {
       short fx=p->newData[k.row][DIV_PAT_FX(x)], fv=p->newData[k.row][DIV_PAT_FXVAL(x)];
-      if (fx==0xed && dawDelayOk(policy,(fv<0)?0:fv,k.speed)) delay=fv;
+      if (fx==0xed && dawDelayOk(policy,(fv<0)?0:fv,k.rowSpeed)) delay=fv;
     }
     if (delay>0) {
       // replaces a pending delay, whose row then never runs
@@ -266,6 +267,35 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
   }
 }
 
+namespace {
+// After an edit: playback still walks the same ticks (an edit can move an FFxx/0Bxx/0Dxx with
+// the EDxx it removes or adds). Plays the song again silently, so the engine must be stopped.
+bool dawSameTiming(DivEngine* e, const std::vector<DAWTick>& map) {
+  std::vector<DAWTick> now;
+  DivDAW::tickMap(e,(int)map.size()+1,now);
+  if (now.size()!=map.size()) return false;
+  for (size_t i=0; i<map.size(); i++) {
+    if (now[i].order!=map[i].order || now[i].row!=map[i].row || now[i].rowStart!=map[i].rowStart) return false;
+  }
+  return true;
+}
+// Copies of the patterns an edit touches, put back if the read-back fails.
+struct DAWSnap {
+  std::vector<std::pair<DivPattern*,std::vector<short>>> pats;
+  void add(DivPattern* p) {
+    if (p==NULL) return;
+    for (auto& x: pats) if (x.first==p) return;
+    pats.push_back({p,std::vector<short>(&p->newData[0][0],&p->newData[0][0]+DIV_MAX_ROWS*DIV_MAX_COLS)});
+  }
+  void restore() {
+    for (auto& x: pats) memcpy(&x.first->newData[0][0],x.second.data(),x.second.size()*sizeof(short));
+  }
+};
+bool dawSameNote(const DAWNote& a, const DAWNote& b) {
+  return a.start==b.start && a.note==b.note && a.order==b.order && a.row==b.row;
+}
+}
+
 bool DivDAW::moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, const DAWNote& n, int to, short note) {
   if (chan<0 || chan>=e->getTotalChannelCount()) return false;
   if (to<0 || to>=(int)map.size() || note<0 || note>=180) return false;
@@ -277,7 +307,7 @@ bool DivDAW::moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, c
   const int policy=e->song.compatFlags.delayBehavior;
   // EDxx holds one byte
   if (delay>0xff) return false;
-  if (delay>0 && !dawDelayOk(policy,delay,map[t0].speed)) return false;
+  if (delay>0 && !dawDelayOk(policy,delay,map[t0].rowSpeed)) return false;
   const int dOrd=map[t0].order, dRow=map[t0].row;
   const int cols=e->curPat[chan].effectCols;
   // the note must still be where the roll saw it (an undo or edit since then moves it)
@@ -293,6 +323,10 @@ bool DivDAW::moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, c
     for (int x=0; x<cols; x++) if (p->newData[row][DIV_PAT_FX(x)]==0xed) return x;
     return -1;
   };
+  // playback runs the last honoured EDxx of a row; more than one in the target row is refused
+  int dEds=0;
+  for (int x=0; x<cols; x++) if (dst->newData[dRow][DIV_PAT_FX(x)]==0xed) dEds++;
+  if (dEds>1) return false;
   int dCol=edCol(dst,dRow);
   if (delay>0 && dCol<0) {
     for (int x=0; x<cols && dCol<0; x++) if (dst->newData[dRow][DIV_PAT_FX(x)]<0) dCol=x;
@@ -304,6 +338,13 @@ bool DivDAW::moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, c
     // a delay already in the target row would move the note off `to`
     return false;
   }
+  std::vector<DAWNote> before;
+  std::vector<DAWMark> marks;
+  rollNotes(e,map,chan,before,marks);
+  DAWSnap snap;
+  snap.add(src);
+  snap.add(dst);
+  const unsigned char colsBefore=e->curPat[chan].effectCols;
   short ins=src->newData[n.row][DIV_PAT_INS], vol=src->newData[n.row][DIV_PAT_VOL];
   int sCol=edCol(src,n.row);
   src->newData[n.row][DIV_PAT_NOTE]=-1;
@@ -320,6 +361,26 @@ bool DivDAW::moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, c
     if (dCol>=e->curPat[chan].effectCols) e->curPat[chan].effectCols=dCol+1;
     dst->newData[dRow][DIV_PAT_FX(dCol)]=0xed;
     dst->newData[dRow][DIV_PAT_FXVAL(dCol)]=delay;
+  }
+  // read the result back: same tick map, the note at `to` with `note`, every other note as it was
+  bool ok=dawSameTiming(e,map);
+  if (ok) {
+    std::vector<DAWNote> after;
+    rollNotes(e,map,chan,after,marks);
+    std::vector<DAWNote> a, b;
+    bool found=false;
+    for (const DAWNote& x: before) if (!dawSameNote(x,n)) a.push_back(x);
+    for (const DAWNote& x: after) {
+      if (!found && x.start==to && x.note==note && x.order==dOrd && x.row==dRow) found=true;
+      else b.push_back(x);
+    }
+    ok=found && a.size()==b.size();
+    for (size_t i=0; ok && i<a.size(); i++) if (!dawSameNote(a[i],b[i])) ok=false;
+  }
+  if (!ok) {
+    snap.restore();
+    e->curPat[chan].effectCols=colsBefore;
+    return false;
   }
   return true;
 }
@@ -392,7 +453,7 @@ bool DivDAW::setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan,
       tRow=n.row;
       tVal=end-n.start;
       // checked against the speed when the row runs, i.e. at the note's start
-      if (tVal>0xff || !dawCutOk(policy,tVal,map[n.start].speed)) return false;
+      if (tVal>0xff || !dawCutOk(policy,tVal,(n.start==ownStart)?map[n.start].rowSpeed:map[n.start].speed)) return false;
       tCol=freeCol(own,n.row,0xec);
       if (tCol<0) return false;
     } else {
@@ -407,21 +468,17 @@ bool DivDAW::setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan,
       // any other EDxx in that row would move the off
       if (fxCol(tp,tRow,0xed)>=0 && !ownOff) return false;
       if (tVal>0) {
-        if (tVal>0xff || !dawDelayOk(policy,tVal,map[rs].speed)) return false;
+        if (tVal>0xff || !dawDelayOk(policy,tVal,map[rs].rowSpeed)) return false;
         tCol=freeCol(tp,tRow,0xed);
         if (tCol<0) return false;
       }
     }
   }
   // keep what the edit can touch, to put it back if playback would not end the note at `end`
-  struct Snap { DivPattern* p; std::vector<short> data; };
-  std::vector<Snap> snaps;
-  for (DivPattern* sp: {own,termPat,tp}) {
-    if (sp==NULL) continue;
-    bool have=false;
-    for (const Snap& x: snaps) if (x.p==sp) have=true;
-    if (!have) snaps.push_back({sp,std::vector<short>(&sp->newData[0][0],&sp->newData[0][0]+DIV_MAX_ROWS*DIV_MAX_COLS)});
-  }
+  DAWSnap snap;
+  snap.add(own);
+  snap.add(termPat);
+  snap.add(tp);
   const unsigned char colsBefore=e->curPat[chan].effectCols;
   // remove the current terminator
   if (termPat!=NULL) {
@@ -457,7 +514,7 @@ bool DivDAW::setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan,
   // pending delay, fails this, and the edit is undone.
   std::vector<DAWNote> after;
   rollNotes(e,map,chan,after,marks);
-  bool ok=(after.size()==notes.size());
+  bool ok=(after.size()==notes.size()) && dawSameTiming(e,map);
   for (size_t i=0; ok && i<after.size(); i++) {
     const DAWNote& x=after[i];
     const DAWNote& y=notes[i];
@@ -465,7 +522,7 @@ bool DivDAW::setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan,
     else if (x.start==n.start && x.order==n.order && x.row==n.row && x.end!=end) ok=false;
   }
   if (!ok) {
-    for (const Snap& x: snaps) memcpy(&x.p->newData[0][0],x.data.data(),x.data.size()*sizeof(short));
+    snap.restore();
     e->curPat[chan].effectCols=colsBefore;
     return false;
   }

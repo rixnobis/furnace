@@ -2572,6 +2572,99 @@ static int dawNotesArm(const char* songPath) {
           e.curSubSong->virtualTempoD=vD;
           e.song.compatFlags.delayBehavior=2;
         }
+        // first row start of (order 0, row) in a fresh map, -1 if not played
+        auto startOf=[&](std::vector<DAWTick>& mm, int row) {
+          DivDAW::tickMap(&e,1<<24,mm);
+          for (int t=0; t<(int)mm.size(); t++) if (mm[t].rowStart && mm[t].order==0 && mm[t].row==row) return t;
+          return -1;
+        };
+        if (e.curPat[chan].effectCols<3) e.curPat[chan].effectCols=3;
+        // two EDxx in the target row: the move is refused and writes nothing
+        clearRows();
+        put(0,60,-1,-1,-1,-1);
+        put(1,-1,0xed,2,0xed,5);
+        {
+          bool rr=run();
+          DAWNote a2;
+          bool got=rr && noteAt(0,a2);
+          std::vector<short> snap(&p->newData[0][0],&p->newData[0][0]+5*DIV_MAX_COLS);
+          bool refused=got && !DivDAW::moveNote(&e,m,chan,a2,rs[1]+3,a2.note);
+          printf("  ED02 ED05 in the target row, move to row 1 + 3: %s, pattern unchanged: %s\n",refused?"refused":"done",rowsSame(snap)?"yes":"no");
+          if (!refused || !rowsSame(snap)) fails++;
+        }
+        // lax: OFF + ED08 + FF00 on row 1 stops playback after the delayed row; a resize that
+        // removes that EDxx moves the stop, so it is refused
+        clearRows();
+        put(0,60,-1,-1,-1,-1);
+        put(1,DIV_NOTE_OFF,0xed,L1+2,0xff,0);
+        {
+          std::vector<DAWTick> mm;
+          int r1=startOf(mm,1);
+          int r2=(r1>=0)?r1+(int)0:-1;
+          std::vector<DAWNote> nn;
+          std::vector<DAWMark> mk;
+          DivDAW::rollNotes(&e,mm,chan,nn,mk);
+          DAWNote a2; bool got=false;
+          for (const DAWNote& x: nn) if (x.order==0 && x.row==0) { a2=x; got=true; }
+          int L1=(r1>=0)?(int)mm.size()-r1:0;
+          (void)r2;
+          int newEnd=(r1>=0)?a2.end+1:-1;
+          std::vector<short> snap(&p->newData[0][0],&p->newData[0][0]+5*DIV_MAX_COLS);
+          bool refused=got && newEnd<(int)mm.size() ? !DivDAW::setNoteEnd(&e,mm,chan,a2,newEnd) : true;
+          bool same2=rowsSame(snap);
+          std::vector<DAWTick> mm2;
+          DivDAW::tickMap(&e,1<<24,mm2);
+          printf("  OFF+EDxx (row 1 length + 2)+FF00 on row 1: map %d ticks (row 1 at %d, %d after), note ends %d, resize to %d: %s, pattern unchanged: %s, map now %d\n",(int)mm.size(),r1,L1,got?a2.end:-1,newEnd,refused?"refused":"done",same2?"yes":"no",(int)mm2.size());
+          if (!got || !refused || !same2 || mm2.size()!=mm.size()) fails++;
+        }
+        // a loop reset restores the song speed before the row runs: one order, 0903 0F03 on row 0,
+        // 0D03 on row 1 (jump past the end, back to row 3), strict policy, ED04 on row 3
+        {
+          const int oLen=e.curSubSong->ordersLen;
+          const unsigned char lm=e.song.compatFlags.loopModality;
+          e.curSubSong->ordersLen=1;
+          e.song.compatFlags.loopModality=0;
+          // other channels' song-control effects on rows 0-4 (keynote sets its speed there) would
+          // override the ones written here
+          std::vector<std::vector<short>> others;
+          for (int c=0; c<e.getTotalChannelCount(); c++) {
+            DivPattern* q=e.curPat[c].getPattern(e.curOrders->ord[c][0],true);
+            others.push_back(std::vector<short>(&q->newData[0][0],&q->newData[0][0]+5*DIV_MAX_COLS));
+            if (c==chan) continue;
+            for (int r=0; r<5; r++) for (int x=0; x<DIV_MAX_EFFECTS; x++) {
+              short fx=q->newData[r][DIV_PAT_FX(x)];
+              if (fx==0x09 || fx==0x0f || fx==0x0b || fx==0x0d || fx==0xff || fx==0xf0 || fx==0xfd || fx==0xfe) { q->newData[r][DIV_PAT_FX(x)]=-1; q->newData[r][DIV_PAT_FXVAL(x)]=-1; }
+            }
+          }
+          e.song.compatFlags.delayBehavior=0;
+          clearRows();
+          put(0,-1,0x09,3,0x0f,3);
+          put(1,-1,0x0d,3,-1,-1);
+          put(3,60,0xed,4,-1,-1);
+          std::vector<DAWTick> mm;
+          int r3=startOf(mm,3);
+          std::vector<DAWNote> nn;
+          std::vector<DAWMark> mk;
+          DivDAW::rollNotes(&e,mm,chan,nn,mk);
+          int rollAt=-1;
+          for (const DAWNote& x: nn) if (x.order==0 && x.row==3) rollAt=x.start;
+          DAWCurve c;
+          bool cap=DivDAW::forward(&e,chan,0,0,(int)mm.size(),c);
+          int konAt=-1;
+          for (int t=(r3<0?0:r3); t<c.ticks() && konAt<0; t++) if (c.keyOn[t]) konAt=t;
+          // the case only means something when the reset changed the speed under the row
+          bool okr=cap && r3>=0 && rollAt>=0 && rollAt==konAt && mm[r3].rowSpeed!=mm[r3].speed;
+          printf("  loop reset: row 3 starts at %d (row speed %d, tick speed %d), playback KON at %d, roll start %d: %s\n",r3,r3>=0?mm[r3].rowSpeed:-1,r3>=0?mm[r3].speed:-1,konAt,rollAt,okr?"OK":"FAIL");
+          if (!okr) fails++;
+          for (int cc=0; cc<e.getTotalChannelCount(); cc++) {
+            if (cc==chan) continue;
+            DivPattern* q=e.curPat[cc].getPattern(e.curOrders->ord[cc][0],true);
+            memcpy(&q->newData[0][0],others[cc].data(),others[cc].size()*sizeof(short));
+          }
+          e.curSubSong->ordersLen=oLen;
+          e.song.compatFlags.loopModality=lm;
+          e.song.compatFlags.delayBehavior=2;
+        }
       }
     }
     memcpy(&p->newData[0][0],saved.data(),saved.size()*sizeof(short));

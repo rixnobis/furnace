@@ -110,6 +110,7 @@ namespace {
       mix(&s->depth,sizeof(s->depth));
       mix(&s->samples,sizeof(s->samples));
     }
+    mix(&e->song.tuning,sizeof(e->song.tuning));
     SafeWriter* w=new SafeWriter;
     w->init();
     for (DivInstrument* ins: e->song.ins) ins->putInsData2(w,false,NULL,false);
@@ -186,7 +187,11 @@ void FurnaceGUI::drawDAWView() {
       UndoRegion reg(0,ch,0,e->curSubSong->ordersLen-1,ch,e->curSubSong->patLen-1);
       const unsigned char colsBefore=e->curPat[ch].effectCols;
       prepareUndo(GUI_UNDO_PATTERN_EDIT,reg);
-      if (!fn()) return false;
+      // the edit replays the song silently to check its timing; keep the position
+      unsigned char ord=e->getOrder();
+      bool done=fn();
+      e->setOrder(ord);
+      if (!done) return false;
       makeUndo(GUI_UNDO_PATTERN_EDIT,reg);
       const unsigned char colsAfter=e->curPat[ch].effectCols;
       // a column is only added to hold an effect written into it, so the step was pushed

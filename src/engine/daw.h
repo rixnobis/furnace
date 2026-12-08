@@ -24,11 +24,12 @@ struct DAWCurve {
 struct DAWTick {
   int order, row;
   bool rowStart;
-  // the speed playback compares EDxx and ECxx against when a row or a delayed row runs on this
-  // tick (DivEngine::nextSpeed as the tick begins). On a row's own start it is that row's
-  // speed; later in the row it is already the next row's. With a virtual tempo other than 1:1
-  // it differs from the number of ticks the row plays.
-  int speed;
+  // the speeds playback compares EDxx and ECxx against, which with a virtual tempo other than
+  // 1:1 differ from the number of ticks a row plays. speed: for a delayed row running on this
+  // tick (nextSpeed as the tick begins, already the next row's after a row start). rowSpeed: on
+  // a row start, for that row's own check (nextSpeed when nextRow() runs it, after any loop
+  // reset on that tick); 0 elsewhere.
+  int speed, rowSpeed;
 };
 
 // A note as the roll draws it: the tick it starts (after EDxx) and ends (next note, off,
@@ -87,7 +88,10 @@ class DivDAW {
     // false and writes nothing when `n`'s cell no longer holds n.note, the target cell already
     // holds a note, the delay does not fit EDxx (over FFh) or would not be honoured under
     // delayBehavior, or the channel is at the maximum effect columns with none free for the EDxx
-    // (below the maximum it adds one).
+    // (below the maximum it adds one), or the target row holds more than one EDxx. After writing
+    // it plays the song again silently and puts the cells back unless the tick map is unchanged,
+    // the note plays at `to` with `note` and every other note keeps its cell, tick and pitch.
+    // The engine must be stopped.
     static bool moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, const DAWNote& n, int to, short note);
 
     // Sets where note `n` (one of rollNotes over `map`) stops sounding to tick `end`: removes the
@@ -97,9 +101,10 @@ class DivDAW {
     // writes no end at all. Returns false and writes nothing when `n`'s cell no longer holds
     // n.note, `end` is not after the note's start or is past the next note, the target row holds
     // another note or an EDxx of its own, or the value is over FFh or one the song would ignore.
-    // After writing it re-reads the roll and undoes the edit unless the note ends at `end` and
-    // every other note keeps its cell, tick and pitch (an off left in between, or an EDxx that
-    // replaces a later row's pending delay, fails that).
+    // After writing it plays the song again silently and undoes the edit unless the tick map is
+    // unchanged, the note ends at `end` and every other note keeps its cell, tick and pitch (an
+    // off left in between, an EDxx that replaces a later row's pending delay, or a moved FFxx
+    // fails that). The engine must be stopped.
     static bool setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan, const DAWNote& n, int end);
 
     // Plays the current subsong from (order, row) for `ticks` ticks without audio output and

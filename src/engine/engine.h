@@ -752,6 +752,8 @@ class DivEngine {
   int subticks, ticks, curRow, curOrder, prevRow, prevOrder, remainingLoops, totalLoops, lastLoopPos, exportLoopCount, curExportChan, nextSpeed, prevSpeed, elapsedBars, elapsedBeats, curSpeed;
   // ours: bumped each time nextRow() starts a row in playback (DAW view tick map)
   unsigned int dawRowCount;
+  // ours: nextSpeed as nextRow() starts that row, i.e. the speed its EDxx/ECxx are checked against
+  int dawRowSpeed;
   // the current sub-song index.
   size_t curSubSongIndex;
   // position in current audio frame. used in the audio output callback.
@@ -2288,6 +2290,7 @@ class DivEngine {
       elapsedBeats(0),
       curSpeed(0),
       dawRowCount(0),
+      dawRowSpeed(0),
       curSubSongIndex(0),
       bufferPos(0),
       divider(60),

@@ -1882,6 +1882,7 @@ void DivEngine::nextRow() {
     playPosLock.unlock();
   }
   dawRowCount++;
+  dawRowSpeed=nextSpeed;
 
   // process row pre on all channels
   for (int i=0; i<song.chans; i++) {
