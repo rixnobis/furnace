@@ -2513,6 +2513,65 @@ static int dawNotesArm(const char* songPath) {
         for (const DAWNote& n: notes) if (n.start==0 && n.row==0) rollEnd=(n.end==newEnd);
         printf("  lengthen to %d: %s, playback KOFF at%s (want %d, not %d), roll notes%s: %s\n",newEnd,set?"done":"refused",list(koff).c_str(),newEnd,rs[1]+2,spanNotes().c_str(),(set && r4 && newKoff && !oldKoff && rollEnd)?"OK":"FAIL");
         if (!(set && r4 && newKoff && !oldKoff && rollEnd)) fails++;
+        auto rowsSame=[&](const std::vector<short>& snap) { return memcmp(snap.data(),&p->newData[0][0],snap.size()*sizeof(short))==0; };
+        auto noteAt=[&](int row, DAWNote& out) { for (const DAWNote& n: notes) if (n.order==0 && n.row==row) { out=n; return true; } return false; };
+        // an off left between the note and the new end: the resize must be refused and write nothing
+        clearRows();
+        put(0,60,0xec,2,-1,-1);
+        put(1,DIV_NOTE_OFF,-1,-1,-1,-1);
+        {
+          bool rr=run();
+          DAWNote a2;
+          bool got=rr && noteAt(0,a2);
+          std::vector<short> snap(&p->newData[0][0],&p->newData[0][0]+5*DIV_MAX_COLS);
+          bool refused=got && !DivDAW::setNoteEnd(&e,m,chan,a2,rs[2]+1);
+          printf("  EC02 then an off on row 1, lengthen to %d: %s, pattern unchanged: %s\n",rs[2]+1,refused?"refused":"done",rowsSame(snap)?"yes":"no");
+          if (!refused || !rowsSame(snap)) fails++;
+        }
+        // lax: an off with EDxx written into row 2 would replace row 1's pending delay and drop
+        // that note; the resize must be refused
+        clearRows();
+        put(0,60,-1,-1,-1,-1);
+        put(1,64,0xed,L1+3,-1,-1);
+        {
+          bool rr=run();
+          DAWNote a2;
+          bool got=rr && noteAt(0,a2);
+          bool laterThere=false;
+          for (const DAWNote& n: notes) if (n.row==1 && n.start==rs[2]+3) laterThere=true;
+          std::vector<short> snap(&p->newData[0][0],&p->newData[0][0]+5*DIV_MAX_COLS);
+          bool refused=got && !DivDAW::setNoteEnd(&e,m,chan,a2,rs[2]+1);
+          printf("  lax ED%.2X on row 1 (note at %d: %s), end row 0's note at %d: %s, pattern unchanged: %s\n",L1+3,rs[2]+3,laterThere?"yes":"no",rs[2]+1,refused?"refused":"done",rowsSame(snap)?"yes":"no");
+          if (!laterThere || !refused || !rowsSame(snap)) fails++;
+        }
+        // the speed playback checks against, not the ticks a row lasts: with virtual tempo 1:2
+        // rows last twice their speed, and strict policy ignores an EDxx at or above the speed
+        {
+          const short vN=e.curSubSong->virtualTempoN, vD=e.curSubSong->virtualTempoD;
+          e.curSubSong->virtualTempoN=1;
+          e.curSubSong->virtualTempoD=2;
+          e.song.compatFlags.delayBehavior=0;
+          clearRows();
+          put(0,60,-1,-1,-1,-1);
+          bool rr=run();
+          const int L=rr?rs[1]-rs[0]:0, sp=rr?m[rs[0]].speed:0;
+          clearRows();
+          put(0,60,0xed,sp+1,-1,-1);
+          bool rr2=run();
+          DAWNote a2;
+          bool got=rr2 && noteAt(0,a2);
+          int k0=kon.empty()?-1:kon[0];
+          bool okv=rr && rr2 && L>sp+1 && got && a2.start==k0;
+          printf("  virtual tempo 1:2, strict: row 0 lasts %d ticks at speed %d, ED%.2X: playback KON at%s, roll start %d: %s\n",L,sp,sp+1,list(kon).c_str(),got?a2.start:-1,okv?"OK":"FAIL");
+          if (!okv) fails++;
+          // and a move to that offset is refused
+          bool mvRefused=got && !DivDAW::moveNote(&e,m,chan,a2,rs[0]+sp+1,a2.note);
+          printf("  move to offset %d refused: %s\n",sp+1,mvRefused?"OK":"FAIL");
+          if (!mvRefused) fails++;
+          e.curSubSong->virtualTempoN=vN;
+          e.curSubSong->virtualTempoD=vD;
+          e.song.compatFlags.delayBehavior=2;
+        }
       }
     }
     memcpy(&p->newData[0][0],saved.data(),saved.size()*sizeof(short));
@@ -2586,10 +2645,12 @@ static int dawEditArm(const char* songPath) {
   for (const DAWNote& x: notes) if (x.start==to && x.note==newNote) { back=x; gotBack=true; }
   bool undone=gotBack && DivDAW::moveNote(&e,m2,chan,back,n.start,n.note);
   printf("  move back restores the pattern byte for byte: %s\n",(undone && same())?"OK":"FAIL");
-  if (!undone || !same()) fails++;
+  // the rest builds on the restored pattern and on the same note pair
+  if (!undone || !same()) { printf("dawedit: FAIL\n"); return 1; }
   // refused: onto the next note's own start (an occupied cell)
   DivDAW::tickMap(&e,1<<24,m);
   DivDAW::rollNotes(&e,m,chan,notes,marks);
+  if (pick+1>=(int)notes.size() || notes[pick].start!=n.start || notes[pick].note!=n.note) { printf("  the note pair is not back in the roll: FAIL\ndawedit: FAIL\n"); return 1; }
   bool refused=!DivDAW::moveNote(&e,m,chan,notes[pick],notes[pick+1].start,n.note);
   printf("  move onto an occupied cell is refused and writes nothing: %s\n",(refused && same())?"OK":"FAIL");
   if (!refused || !same()) fails++;

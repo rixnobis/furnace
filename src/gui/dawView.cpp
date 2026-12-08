@@ -44,6 +44,9 @@ namespace {
     // selected channel's register curve over the whole song (PS1 only), -1 = not built
     DAWCurve curve;
     int curveChan=-1;
+    // hash of what the curve depends on beyond the patterns: sample pitch and loop data and the
+    // instruments; a change rebuilds the curve without rebuilding the tick map
+    unsigned long long curveHash=0;
     // false: forward() stopped before the end of the map (or the system is not PS1)
     bool curveComplete=false;
     // a note being dragged in the roll
@@ -94,6 +97,28 @@ namespace {
     return h;
   }
 
+  unsigned long long curveInputsHash(DivEngine* e) {
+    unsigned long long h=1469598103934665603ULL;
+    auto mix=[&](const void* data, size_t n) {
+      const unsigned char* b=(const unsigned char*)data;
+      for (size_t i=0; i<n; i++) { h^=b[i]; h*=1099511628211ULL; }
+    };
+    for (DivSample* s: e->song.sample) {
+      mix(&s->centerRate,sizeof(s->centerRate));
+      mix(&s->loopStart,sizeof(s->loopStart));
+      mix(&s->loopEnd,sizeof(s->loopEnd));
+      mix(&s->depth,sizeof(s->depth));
+      mix(&s->samples,sizeof(s->samples));
+    }
+    SafeWriter* w=new SafeWriter;
+    w->init();
+    for (DivInstrument* ins: e->song.ins) ins->putInsData2(w,false,NULL,false);
+    mix(w->getFinalBuf(),w->size());
+    w->finish();
+    delete w;
+    return h;
+  }
+
   ImU32 clipColor(int pat) {
     float h=(float)((pat*37)%256)/256.0f;
     ImVec4 c;
@@ -119,6 +144,11 @@ void FurnaceGUI::drawDAWView() {
       if (hh!=dv.songHash) {
         dv.songHash=hh;
         dv.stale=true;
+      }
+      unsigned long long ch=curveInputsHash(e);
+      if (ch!=dv.curveHash) {
+        dv.curveHash=ch;
+        dv.curveChan=-1;
       }
     }
     bool playing=e->isPlaying();
@@ -365,8 +395,8 @@ void FurnaceGUI::drawDAWView() {
           dv.curveChan=dv.chan;
         }
         if (dv.curveChan==dv.chan && !dv.curveComplete) {
-          if (e->song.systemLen<1 || e->song.system[0]!=DIV_SYSTEM_PS1) {
-            ImGui::TextUnformatted(_("automation lanes: PS1 only"));
+          if (!DivDAW::canCapture(e,dv.chan)) {
+            ImGui::TextUnformatted(_("automation lanes: only for the voices of a PS1 that is the song's first chip"));
           } else {
             int last=-1;
             for (int t=0; t<dv.curve.ticks(); t++) if (dv.curve.pitch[t]>=0 || dv.curve.volL[t]>=0) last=t;

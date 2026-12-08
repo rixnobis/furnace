@@ -1,18 +1,19 @@
 // Ours. See daw.h.
 #include "daw.h"
 #include <algorithm>
+#include <string.h>
 #include "engine.h"
 
-// Analysis mode for a silent pass. Song playback is stopped only if it is running (stop() also
-// ends a sample preview), with MIDI still attached so external notes get their note-offs. Then
-// MIDI output is detached for the whole pass, setup and reset() included, and pattern repeat is
-// turned off; both come back when the pass ends.
+// Analysis mode for a silent pass, constructed first thing inside the engine lock and destroyed
+// at its end, so the audio thread never sees a half-detached output. MIDI output is detached for
+// the whole pass, playSub(), nextTick() and reset() included, and pattern repeat is turned off;
+// both come back before the lock is released. Song playback is stopped before the lock is taken
+// (stopIfPlaying), with MIDI still attached so external notes get their note-offs.
 struct DivDAW::Quiet {
   DivEngine* e;
   bool repeat;
   TAMidiOut* midi;
   Quiet(DivEngine* eng): e(eng), repeat(false), midi(NULL) {
-    if (e->playing) e->stop();
     repeat=e->repeatPattern;
     e->repeatPattern=false;
     if (e->output) {
@@ -24,7 +25,16 @@ struct DivDAW::Quiet {
     e->repeatPattern=repeat;
     if (e->output) e->output->midiOut=midi;
   }
+  // stop() also ends a sample preview, so it is only called when the song is playing
+  static void stopIfPlaying(DivEngine* e) {
+    if (e->playing) e->stop();
+  }
 };
+
+bool DivDAW::canCapture(DivEngine* e, int chan) {
+  if (e->song.systemLen<1 || e->song.system[0]!=DIV_SYSTEM_PS1) return false;
+  return chan>=0 && chan<24 && chan<e->getTotalChannelCount();
+}
 
 bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWCurve& out) {
   out.pitch.assign(ticks,-1);
@@ -32,16 +42,16 @@ bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWC
   out.volR.assign(ticks,-1);
   out.keyOn.assign(ticks,0);
   out.keyOff.assign(ticks,0);
-  if (e->song.systemLen<1 || e->song.system[0]!=DIV_SYSTEM_PS1) return false;
-  if (chan<0 || chan>=24 || chan>=e->getTotalChannelCount()) return false;
+  if (!canCapture(e,chan)) return false;
   if (order<0 || order>=e->curSubSong->ordersLen || ticks<0) return false;
 
   // the platform writes voice registers at (voice<<4)+reg; channel n is voice n
   const unsigned int base=(unsigned int)chan<<4;
   bool complete=false;
-  Quiet quiet(e);
+  Quiet::stopIfPlaying(e);
   e->setOrder(order);
   e->synchronizedSoft([&]() {
+    Quiet quiet(e);
     e->curOrder=order;
     e->freelance=false;
     e->playing=false;
@@ -101,9 +111,10 @@ bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWC
 bool DivDAW::tickMap(DivEngine* e, int maxTicks, std::vector<DAWTick>& out) {
   out.clear();
   if (e->curSubSong->ordersLen<1 || maxTicks<1) return false;
-  Quiet quiet(e);
+  Quiet::stopIfPlaying(e);
   e->setOrder(0);
   e->synchronizedSoft([&]() {
+    Quiet quiet(e);
     e->curOrder=0;
     e->freelance=false;
     e->playing=false;
@@ -115,9 +126,11 @@ bool DivDAW::tickMap(DivEngine* e, int maxTicks, std::vector<DAWTick>& out) {
     // row start on a row already played (the loop), or playback stopping (FFxx)
     std::vector<bool> seen((size_t)DIV_MAX_PATTERNS*DIV_MAX_ROWS,false);
     for (int t=0; t<maxTicks; t++) {
+      const int speed=e->nextSpeed;
       e->nextTick();
       if (!e->playing) break;
       DAWTick k;
+      k.speed=speed;
       k.order=e->prevOrder;
       k.row=e->prevRow;
       k.rowStart=(e->dawRowCount!=rows);
@@ -151,17 +164,18 @@ void DivDAW::rowLengths(const std::vector<DAWTick>& map, std::vector<int>& out) 
 }
 
 namespace {
-// delayBehavior as playback.cpp applies it. EDxx (processRowPre): 0 honours values below the
-// row's ticks, 1 up to them, 2 any. ECxx (processRow): 2 any, else below the row's ticks.
-bool dawDelayOk(int policy, int v, int rowTicks) {
+// delayBehavior as playback.cpp applies it, against the speed in force when the row (or the
+// delayed row) runs (DAWTick::speed). EDxx: 0 honours values below the speed, 1 up to it, 2 any.
+// ECxx: 2 any, else below the speed.
+bool dawDelayOk(int policy, int v, int speed) {
   if (v<=0) return false;
-  if (policy==0) return v<rowTicks;
-  if (policy==1) return v<=rowTicks;
+  if (policy==0) return v<speed;
+  if (policy==1) return v<=speed;
   return true;
 }
-bool dawCutOk(int policy, int v, int rowTicks) {
+bool dawCutOk(int policy, int v, int speed) {
   if (v<=0) return false;
-  return policy==2 || v<rowTicks;
+  return policy==2 || v<speed;
 }
 }
 
@@ -169,8 +183,6 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
   notes.clear();
   marks.clear();
   if (chan<0 || chan>=e->getTotalChannelCount()) return;
-  std::vector<int> len;
-  rowLengths(map,len);
   const int total=(int)map.size();
   const int policy=e->song.compatFlags.delayBehavior;
   const int cols=e->curPat[chan].effectCols;
@@ -181,13 +193,13 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
   int seq=0, cutAt=-1;
   auto patAt=[&](int order) { return e->curPat[chan].getPattern(e->curOrders->ord[chan][order],false); };
   // a row runs at its start, or when its EDxx expires: note, markers, and ECxx counted from there
-  auto exec=[&](int order, int row, int at, int rowTicks, int phase) {
+  auto exec=[&](int order, int row, int at, int phase) {
     DivPattern* p=patAt(order);
     int cut=0;
     for (int x=0; x<cols; x++) {
       short fx=p->newData[row][DIV_PAT_FX(x)], fv=p->newData[row][DIV_PAT_FXVAL(x)];
       if (fv<0) fv=0;
-      if (fx==0xec && dawCutOk(policy,fv,rowTicks)) cut=fv;
+      if (fx==0xec && dawCutOk(policy,fv,map[at].speed)) cut=fv;
       else if (fx==0x0c || fx==0x90 || fx==0x91 || fx==0x92) marks.push_back({at,fx,fv});
     }
     short n=p->newData[row][DIV_PAT_NOTE];
@@ -200,11 +212,11 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
     }
   };
   bool pend=false;
-  int pendAt=0, pendOrd=0, pendRow=0, pendLen=0;
+  int pendAt=0, pendOrd=0, pendRow=0;
   for (int t=0; t<total; t++) {
     // the delay countdown runs before nextRow: a delay as long as its row fires ahead of the next
     if (pend && pendAt==t) {
-      exec(pendOrd,pendRow,t,pendLen,0);
+      exec(pendOrd,pendRow,t,0);
       pend=false;
     }
     const DAWTick& k=map[t];
@@ -215,7 +227,7 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
     int delay=0;
     for (int x=0; x<cols; x++) {
       short fx=p->newData[k.row][DIV_PAT_FX(x)], fv=p->newData[k.row][DIV_PAT_FXVAL(x)];
-      if (fx==0xed && dawDelayOk(policy,(fv<0)?0:fv,len[t])) delay=fv;
+      if (fx==0xed && dawDelayOk(policy,(fv<0)?0:fv,k.speed)) delay=fv;
     }
     if (delay>0) {
       // replaces a pending delay, whose row then never runs
@@ -223,9 +235,8 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
       pendAt=t+delay;
       pendOrd=k.order;
       pendRow=k.row;
-      pendLen=len[t];
     } else {
-      exec(k.order,k.row,t,len[t],1);
+      exec(k.order,k.row,t,1);
     }
   }
   std::stable_sort(ev.begin(),ev.end(),[](const Ev& x, const Ev& y) {
@@ -262,13 +273,11 @@ bool DivDAW::moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, c
   int t0=to;
   while (t0>0 && !map[t0].rowStart) t0--;
   if (!map[t0].rowStart) return false;
-  std::vector<int> len;
-  rowLengths(map,len);
   const int delay=to-t0;
   const int policy=e->song.compatFlags.delayBehavior;
   // EDxx holds one byte
   if (delay>0xff) return false;
-  if (delay>0 && !dawDelayOk(policy,delay,len[t0])) return false;
+  if (delay>0 && !dawDelayOk(policy,delay,map[t0].speed)) return false;
   const int dOrd=map[t0].order, dRow=map[t0].row;
   const int cols=e->curPat[chan].effectCols;
   // the note must still be where the roll saw it (an undo or edit since then moves it)
@@ -382,7 +391,8 @@ bool DivDAW::setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan,
       tp=own;
       tRow=n.row;
       tVal=end-n.start;
-      if (tVal>0xff || !dawCutOk(policy,tVal,len[ownStart])) return false;
+      // checked against the speed when the row runs, i.e. at the note's start
+      if (tVal>0xff || !dawCutOk(policy,tVal,map[n.start].speed)) return false;
       tCol=freeCol(own,n.row,0xec);
       if (tCol<0) return false;
     } else {
@@ -397,12 +407,22 @@ bool DivDAW::setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan,
       // any other EDxx in that row would move the off
       if (fxCol(tp,tRow,0xed)>=0 && !ownOff) return false;
       if (tVal>0) {
-        if (tVal>0xff || !dawDelayOk(policy,tVal,len[rs])) return false;
+        if (tVal>0xff || !dawDelayOk(policy,tVal,map[rs].speed)) return false;
         tCol=freeCol(tp,tRow,0xed);
         if (tCol<0) return false;
       }
     }
   }
+  // keep what the edit can touch, to put it back if playback would not end the note at `end`
+  struct Snap { DivPattern* p; std::vector<short> data; };
+  std::vector<Snap> snaps;
+  for (DivPattern* sp: {own,termPat,tp}) {
+    if (sp==NULL) continue;
+    bool have=false;
+    for (const Snap& x: snaps) if (x.p==sp) have=true;
+    if (!have) snaps.push_back({sp,std::vector<short>(&sp->newData[0][0],&sp->newData[0][0]+DIV_MAX_ROWS*DIV_MAX_COLS)});
+  }
+  const unsigned char colsBefore=e->curPat[chan].effectCols;
   // remove the current terminator
   if (termPat!=NULL) {
     if (n.endKind==DAW_END_CUT) {
@@ -431,6 +451,23 @@ bool DivDAW::setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan,
         tp->newData[tRow][DIV_PAT_FXVAL(tCol)]=tVal;
       }
     }
+  }
+  // read the result back: the note ends at `end` and every other note keeps its cell, tick and
+  // pitch. An off left between the note and `end`, or an EDxx that replaces a later row's
+  // pending delay, fails this, and the edit is undone.
+  std::vector<DAWNote> after;
+  rollNotes(e,map,chan,after,marks);
+  bool ok=(after.size()==notes.size());
+  for (size_t i=0; ok && i<after.size(); i++) {
+    const DAWNote& x=after[i];
+    const DAWNote& y=notes[i];
+    if (x.start!=y.start || x.note!=y.note || x.order!=y.order || x.row!=y.row) ok=false;
+    else if (x.start==n.start && x.order==n.order && x.row==n.row && x.end!=end) ok=false;
+  }
+  if (!ok) {
+    for (const Snap& x: snaps) memcpy(&x.p->newData[0][0],x.data.data(),x.data.size()*sizeof(short));
+    e->curPat[chan].effectCols=colsBefore;
+    return false;
   }
   return true;
 }

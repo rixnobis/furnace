@@ -24,6 +24,11 @@ struct DAWCurve {
 struct DAWTick {
   int order, row;
   bool rowStart;
+  // the speed playback compares EDxx and ECxx against when a row or a delayed row runs on this
+  // tick (DivEngine::nextSpeed as the tick begins). On a row's own start it is that row's
+  // speed; later in the row it is already the next row's. With a virtual tempo other than 1:1
+  // it differs from the number of ticks the row plays.
+  int speed;
 };
 
 // A note as the roll draws it: the tick it starts (after EDxx) and ends (next note, off,
@@ -68,9 +73,9 @@ class DivDAW {
 
     // `chan`'s notes and markers over `map`, from a per-row run of the channel the way
     // playback.cpp executes it under the song's delayBehavior compat flag. EDxx is honoured
-    // below the row's ticks (0), up to them (1) or always (2); one delay is pending per channel,
+    // below the speed (DAWTick::speed) (0), up to it (1) or always (2); one delay is pending per channel,
     // a new honoured EDxx replaces it, and outside lax (2) it is dropped at the next row unless it
-    // fires on that row's first tick. ECxx is honoured always (2) or below the row's ticks, counts
+    // fires on that row's first tick. ECxx is honoured always (2) or below the speed, counts
     // from when its row runs (after EDxx), fires after the rows of its tick, and a later ECxx
     // replaces one still pending.
     static void rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, std::vector<DAWNote>& notes, std::vector<DAWMark>& marks);
@@ -92,6 +97,9 @@ class DivDAW {
     // writes no end at all. Returns false and writes nothing when `n`'s cell no longer holds
     // n.note, `end` is not after the note's start or is past the next note, the target row holds
     // another note or an EDxx of its own, or the value is over FFh or one the song would ignore.
+    // After writing it re-reads the roll and undoes the edit unless the note ends at `end` and
+    // every other note keeps its cell, tick and pitch (an off left in between, or an EDxx that
+    // replaces a later row's pending delay, fails that).
     static bool setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan, const DAWNote& n, int end);
 
     // Plays the current subsong from (order, row) for `ticks` ticks without audio output and
@@ -101,6 +109,9 @@ class DivDAW {
     // PS1 system only for now: returns false otherwise, or if playback stops before `ticks`
     // (the entries reached so far are filled).
     static bool forward(DivEngine* e, int chan, int order, int row, int ticks, DAWCurve& out);
+    // whether forward() can capture `chan` in the current song (PS1 as the first chip, one of
+    // its 24 voices)
+    static bool canCapture(DivEngine* e, int chan);
 
     // The effect commands, written into `chan`'s effect columns of the span that starts at
     // (order, row) and lasts target.ticks() ticks, that make forward() reproduce `target`
