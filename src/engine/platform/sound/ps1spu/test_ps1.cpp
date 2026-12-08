@@ -2665,6 +2665,37 @@ static int dawNotesArm(const char* songPath) {
           e.song.compatFlags.loopModality=lm;
           e.song.compatFlags.delayBehavior=2;
         }
+        // a loop back resets the channels: a cut still pending from before it is dropped. One
+        // order, lax, EC past row 0's end and 0D02 on row 0, a note on row 2 after the reset.
+        {
+          const int oLen=e.curSubSong->ordersLen;
+          const unsigned char lm=e.song.compatFlags.loopModality;
+          e.curSubSong->ordersLen=1;
+          e.song.compatFlags.loopModality=0;
+          e.song.compatFlags.delayBehavior=2;
+          clearRows();
+          put(0,-1,0xec,L0+2,0x0d,2);
+          put(2,64,-1,-1,-1,-1);
+          std::vector<DAWTick> mm;
+          int r2=startOf(mm,2);
+          std::vector<DAWNote> nn;
+          std::vector<DAWMark> mk;
+          DivDAW::rollNotes(&e,mm,chan,nn,mk);
+          DAWNote b2; bool got=false;
+          for (const DAWNote& x: nn) if (x.order==0 && x.row==2) { b2=x; got=true; }
+          DAWCurve c;
+          bool cap=DivDAW::forward(&e,chan,0,0,(int)mm.size(),c);
+          const int oldCut=L0+2;
+          bool koffOld=cap && oldCut<c.ticks() && c.keyOff[oldCut];
+          int firstKoff=-1;
+          for (int t=(r2<0?0:r2)+1; cap && t<c.ticks() && firstKoff<0; t++) if (c.keyOff[t]) firstKoff=t;
+          bool resetSeen=(r2>=0 && mm[r2].reset);
+          bool okc=cap && got && resetSeen && !koffOld && b2.end!=oldCut && (firstKoff<0 || b2.end<=firstKoff);
+          printf("  loop reset drops a pending EC%.2X: reset at %d: %s, playback KOFF at %d: %s, row 2 note %d-%d: %s\n",oldCut,r2,resetSeen?"yes":"no",oldCut,koffOld?"yes":"no",got?b2.start:-1,got?b2.end:-1,okc?"OK":"FAIL");
+          if (!okc) fails++;
+          e.curSubSong->ordersLen=oLen;
+          e.song.compatFlags.loopModality=lm;
+        }
       }
     }
     memcpy(&p->newData[0][0],saved.data(),saved.size()*sizeof(short));

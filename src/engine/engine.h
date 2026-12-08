@@ -754,6 +754,9 @@ class DivEngine {
   unsigned int dawRowCount;
   // ours: nextSpeed as nextRow() starts that row, i.e. the speed its EDxx/ECxx are checked against
   int dawRowSpeed;
+  // ours: bumped by reset(), which clears every channel's pending delay and cut and silences
+  // the chips (a loop with loopModality 0/1 goes through it)
+  unsigned int dawResetCount;
   // the current sub-song index.
   size_t curSubSongIndex;
   // position in current audio frame. used in the audio output callback.
@@ -2291,6 +2294,7 @@ class DivEngine {
       curSpeed(0),
       dawRowCount(0),
       dawRowSpeed(0),
+      dawResetCount(0),
       curSubSongIndex(0),
       bufferPos(0),
       divider(60),

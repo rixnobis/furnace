@@ -30,6 +30,9 @@ struct DAWTick {
   // a row start, for that row's own check (nextSpeed when nextRow() runs it, after any loop
   // reset on that tick); 0 elsewhere.
   int speed, rowSpeed;
+  // playback reset the channels on this tick before the row (a loop back with loopModality
+  // 0 or 1): pending delays and cuts are dropped and the chips silenced
+  bool reset;
 };
 
 // A note as the roll draws it: the tick it starts (after EDxx) and ends (next note, off,
@@ -40,7 +43,8 @@ enum DAWEndKind {
   DAW_END_SONG=0, // the map ends first
   DAW_END_NOTE,   // the next note on the channel
   DAW_END_OFF,    // an off or release cell
-  DAW_END_CUT     // an ECxx
+  DAW_END_CUT,    // an ECxx
+  DAW_END_RESET   // playback reset the channels (a loop back)
 };
 struct DAWNote {
   int start, end;
@@ -78,7 +82,8 @@ class DivDAW {
     // a new honoured EDxx replaces it, and outside lax (2) it is dropped at the next row unless it
     // fires on that row's first tick. ECxx is honoured always (2) or below the speed, counts
     // from when its row runs (after EDxx), fires after the rows of its tick, and a later ECxx
-    // replaces one still pending.
+    // replaces one still pending. A reset on a loop back (DAWTick::reset) drops the pending
+    // delay and cut and ends the sounding note.
     static void rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, std::vector<DAWNote>& notes, std::vector<DAWMark>& marks);
 
     // Moves note `n` (one of rollNotes over `map`) to start at tick `to` with value `note`: the

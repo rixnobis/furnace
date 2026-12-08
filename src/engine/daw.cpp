@@ -122,6 +122,7 @@ bool DivDAW::tickMap(DivEngine* e, int maxTicks, std::vector<DAWTick>& out) {
     e->remainingLoops=-1;
     e->playSub(false,0);
     unsigned int rows=e->dawRowCount;
+    unsigned int resets=e->dawResetCount;
     // nextTick() reports the wrap a few ticks before the last row ends, so the end is the first
     // row start on a row already played (the loop), or playback stopping (FFxx)
     std::vector<bool> seen((size_t)DIV_MAX_PATTERNS*DIV_MAX_ROWS,false);
@@ -135,6 +136,8 @@ bool DivDAW::tickMap(DivEngine* e, int maxTicks, std::vector<DAWTick>& out) {
       k.row=e->prevRow;
       k.rowStart=(e->dawRowCount!=rows);
       k.rowSpeed=k.rowStart?e->dawRowSpeed:0;
+      k.reset=(e->dawResetCount!=resets);
+      resets=e->dawResetCount;
       rows=e->dawRowCount;
       if (k.rowStart) {
         size_t at=(size_t)k.order*DIV_MAX_ROWS+k.row;
@@ -187,9 +190,10 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
   const int total=(int)map.size();
   const int policy=e->song.compatFlags.delayBehavior;
   const int cols=e->curPat[chan].effectCols;
-  // channel events in execution order. On one tick a delayed row runs first (phase 0), then the
-  // row starting there (1), then the cut timer (2, it is ticked after nextRow).
-  struct Ev { int tick, phase, seq; short note; bool cut, dead; int order, row; };
+  // channel events in execution order. On one tick a delayed row runs first (phase 0), then a
+  // reset from a loop back (1), then the row starting there (2), then the cut timer (3, it is
+  // ticked after nextRow).
+  struct Ev { int tick, phase, seq; short note; bool cut, dead, reset; int order, row; };
   std::vector<Ev> ev;
   int seq=0, cutAt=-1;
   auto patAt=[&](int order) { return e->curPat[chan].getPattern(e->curOrders->ord[chan][order],false); };
@@ -200,15 +204,15 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
     for (int x=0; x<cols; x++) {
       short fx=p->newData[row][DIV_PAT_FX(x)], fv=p->newData[row][DIV_PAT_FXVAL(x)];
       if (fv<0) fv=0;
-      if (fx==0xec && dawCutOk(policy,fv,(phase==1)?map[at].rowSpeed:map[at].speed)) cut=fv;
+      if (fx==0xec && dawCutOk(policy,fv,(phase==2)?map[at].rowSpeed:map[at].speed)) cut=fv;
       else if (fx==0x0c || fx==0x90 || fx==0x91 || fx==0x92) marks.push_back({at,fx,fv});
     }
     short n=p->newData[row][DIV_PAT_NOTE];
-    if (n>=0 && n!=DIV_NOTE_NULL_PAT && n!=DIV_MACRO_REL) ev.push_back({at,phase,seq++,n,false,false,order,row});
+    if (n>=0 && n!=DIV_NOTE_NULL_PAT && n!=DIV_MACRO_REL) ev.push_back({at,phase,seq++,n,false,false,false,order,row});
     if (cut>0) {
       // one cut timer per channel: a new ECxx replaces one that has not fired yet
       if (cutAt>=0 && ev[cutAt].tick>=at) ev[cutAt].dead=true;
-      ev.push_back({at+cut,2,seq++,-1,true,false,order,row});
+      ev.push_back({at+cut,3,seq++,-1,true,false,false,order,row});
       cutAt=(int)ev.size()-1;
     }
   };
@@ -221,6 +225,13 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
       pend=false;
     }
     const DAWTick& k=map[t];
+    // a reset (loop back) after the delayed rows of this tick clears the pending delay and
+    // cut and silences the channel
+    if (k.reset) {
+      pend=false;
+      if (cutAt>=0 && ev[cutAt].tick>=t) ev[cutAt].dead=true;
+      ev.push_back({t,1,seq++,-1,false,false,true,-1,-1});
+    }
     if (!k.rowStart) continue;
     // outside lax a delay still pending at the next row never runs
     if (policy!=2) pend=false;
@@ -237,7 +248,7 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
       pendOrd=k.order;
       pendRow=k.row;
     } else {
-      exec(k.order,k.row,t,1);
+      exec(k.order,k.row,t,2);
     }
   }
   std::stable_sort(ev.begin(),ev.end(),[](const Ev& x, const Ev& y) {
@@ -253,14 +264,14 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
     if (open>=0) {
       DAWNote& o=notes[open];
       o.end=v.tick;
-      o.endKind=v.cut?DAW_END_CUT:((v.note<180)?DAW_END_NOTE:DAW_END_OFF);
+      o.endKind=v.reset?DAW_END_RESET:(v.cut?DAW_END_CUT:((v.note<180)?DAW_END_NOTE:DAW_END_OFF));
       o.endOrder=v.order;
       o.endRow=v.row;
       // a note whose time is taken by another event on the same tick never sounds
       if (o.end<=o.start) notes.erase(notes.begin()+open);
       open=-1;
     }
-    if (!v.cut && v.note<180) {
+    if (!v.cut && !v.reset && v.note<180) {
       notes.push_back({v.tick,total,v.note,v.order,v.row,DAW_END_SONG,-1,-1});
       open=(int)notes.size()-1;
     }
@@ -276,6 +287,8 @@ bool dawSameTiming(DivEngine* e, const std::vector<DAWTick>& map) {
   if (now.size()!=map.size()) return false;
   for (size_t i=0; i<map.size(); i++) {
     if (now[i].order!=map[i].order || now[i].row!=map[i].row || now[i].rowStart!=map[i].rowStart) return false;
+    // the speeds decide which EDxx/ECxx playback honours (an added column can expose a hidden 0Fxx)
+    if (now[i].speed!=map[i].speed || now[i].rowSpeed!=map[i].rowSpeed || now[i].reset!=map[i].reset) return false;
   }
   return true;
 }

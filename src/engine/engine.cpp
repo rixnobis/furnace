@@ -2195,6 +2195,7 @@ const char** DivEngine::getRegisterSheet(int sys) {
 }
 
 void DivEngine::reset() {
+  dawResetCount++;
   if (output) if (output->midiOut!=NULL) {
     output->midiOut->send(TAMidiMessage(TA_MIDI_MACHINE_STOP,0,0));
     for (int i=0; i<song.chans; i++) {
