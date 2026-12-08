@@ -750,6 +750,13 @@ class DivEngine {
   // elapsedBeatS: same but for highlight 1.
   // curSpeed: the current speed index.
   int subticks, ticks, curRow, curOrder, prevRow, prevOrder, remainingLoops, totalLoops, lastLoopPos, exportLoopCount, curExportChan, nextSpeed, prevSpeed, elapsedBars, elapsedBeats, curSpeed;
+  // ours: bumped each time nextRow() starts a row in playback (DAW view tick map)
+  unsigned int dawRowCount;
+  // ours: nextSpeed as nextRow() starts that row, i.e. the speed its EDxx/ECxx are checked against
+  int dawRowSpeed;
+  // ours: bumped by reset(), which clears every channel's pending delay and cut and silences
+  // the chips (a loop with loopModality 0/1 goes through it)
+  unsigned int dawResetCount;
   // the current sub-song index.
   size_t curSubSongIndex;
   // position in current audio frame. used in the audio output callback.
@@ -1261,6 +1268,7 @@ class DivEngine {
   friend class DivExportXMP;
   // PS1 SPUDUMP replay harness (src/engine/platform/sound/ps1spu/spd_replay.cpp, not built by default)
   friend class DivPS1SPDHarness;
+  friend class DivDAW;
 
   public:
     // the loaded song. this is public for convenience.
@@ -2284,6 +2292,9 @@ class DivEngine {
       elapsedBars(0),
       elapsedBeats(0),
       curSpeed(0),
+      dawRowCount(0),
+      dawRowSpeed(0),
+      dawResetCount(0),
       curSubSongIndex(0),
       bufferPos(0),
       divider(60),

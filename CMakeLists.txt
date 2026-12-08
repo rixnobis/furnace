@@ -821,6 +821,7 @@ src/engine/config.cpp
 src/engine/configEngine.cpp
 src/engine/dispatchContainer.cpp
 src/engine/engine.cpp
+src/engine/daw.cpp
 src/engine/export.cpp
 src/engine/exportDef.cpp
 src/engine/fileOpsIns.cpp
@@ -1183,6 +1184,7 @@ src/gui/piano.cpp
 src/gui/presets.cpp
 src/gui/refPlayer.cpp
 src/gui/regView.cpp
+src/gui/dawView.cpp
 src/gui/sampleEdit.cpp
 src/gui/scaling.cpp
 src/gui/settings.cpp

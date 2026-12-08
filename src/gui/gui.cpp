@@ -4637,6 +4637,7 @@ bool FurnaceGUI::loop() {
   DECLARE_METRIC(sysManager)
   DECLARE_METRIC(clock)
   DECLARE_METRIC(regView)
+  DECLARE_METRIC(dawView)
   DECLARE_METRIC(log)
   DECLARE_METRIC(effectList)
   DECLARE_METRIC(userPresets)
@@ -5292,6 +5293,7 @@ bool FurnaceGUI::loop() {
         IMPORT_CLOSE(findOpen);
         IMPORT_CLOSE(spoilerOpen);
         IMPORT_CLOSE(patManagerOpen);
+        IMPORT_CLOSE(dawViewOpen);
         IMPORT_CLOSE(sysManagerOpen);
         IMPORT_CLOSE(clockOpen);
         IMPORT_CLOSE(speedOpen);
@@ -5653,6 +5655,7 @@ bool FurnaceGUI::loop() {
           if (ImGui::MenuItem(_("orders"),BIND_FOR(GUI_ACTION_WINDOW_ORDERS),ordersOpen)) ordersOpen=!ordersOpen;
           if (ImGui::MenuItem(_("pattern"),BIND_FOR(GUI_ACTION_WINDOW_PATTERN),patternOpen)) patternOpen=!patternOpen;
           if (ImGui::MenuItem(_("pattern manager"),BIND_FOR(GUI_ACTION_WINDOW_PAT_MANAGER),patManagerOpen)) patManagerOpen=!patManagerOpen;
+          if (ImGui::MenuItem(_("DAW view"),BIND_FOR(GUI_ACTION_WINDOW_DAW_VIEW),dawViewOpen)) dawViewOpen=!dawViewOpen;
           if (ImGui::MenuItem(_("mixer"),BIND_FOR(GUI_ACTION_WINDOW_MIXER),mixerOpen)) mixerOpen=!mixerOpen;
           if (ImGui::MenuItem(_("compatibility flags"),BIND_FOR(GUI_ACTION_WINDOW_COMPAT_FLAGS),compatFlagsOpen)) compatFlagsOpen=!compatFlagsOpen;
           ImGui::EndMenu();
@@ -5906,6 +5909,7 @@ bool FurnaceGUI::loop() {
       MEASURE(volMeter,drawVolMeter());
       MEASURE(grooves,drawGrooves());
       MEASURE(regView,drawRegView());
+      MEASURE(dawView,drawDAWView());
       MEASURE(memory,drawMemory());
       MEASURE(effectList,drawEffectList());
       MEASURE(userPresets,drawUserPresets());
@@ -5957,6 +5961,7 @@ bool FurnaceGUI::loop() {
       MEASURE(sysManager,drawSysManager());
       MEASURE(clock,drawClock());
       MEASURE(regView,drawRegView());
+      MEASURE(dawView,drawDAWView());
       MEASURE(log,drawLog());
       MEASURE(effectList,drawEffectList());
       MEASURE(userPresets,drawUserPresets());
@@ -9269,6 +9274,7 @@ void FurnaceGUI::syncState() {
   spectrumOpen=e->getConfBool("spectrumOpen",false);
   channelsOpen=e->getConfBool("channelsOpen",false);
   patManagerOpen=e->getConfBool("patManagerOpen",false);
+  dawViewOpen=e->getConfBool("dawViewOpen",false);
   sysManagerOpen=e->getConfBool("sysManagerOpen",false);
   clockOpen=e->getConfBool("clockOpen",false);
   speedOpen=e->getConfBool("speedOpen",true);
@@ -9455,6 +9461,7 @@ void FurnaceGUI::commitState(DivConfig& conf) {
   conf.set("spectrumOpen",spectrumOpen);
   conf.set("channelsOpen",channelsOpen);
   conf.set("patManagerOpen",patManagerOpen);
+  conf.set("dawViewOpen",dawViewOpen);
   conf.set("sysManagerOpen",sysManagerOpen);
   conf.set("clockOpen",clockOpen);
   conf.set("speedOpen",speedOpen);
