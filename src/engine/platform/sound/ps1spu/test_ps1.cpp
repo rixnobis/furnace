@@ -2251,6 +2251,13 @@ static int ps2SongArm(const char* inPath, const char* outPath) {
   return ok?0:1;
 }
 
+// init() starts the log-file worker; every exit path of an arm that initialised an engine has to
+// stop it or the process waits on it at exit. Idempotent, so arms that already call it are fine.
+static int withLogClosed(int ret) {
+  finishLogFile();
+  return ret;
+}
+
 // DAW view round trip (Board#2259): for a span with slide, vibrato and volume-slide commands,
 // clearing the span's effect cells and writing DivDAW::quantise(forward(span)) back must play
 // the same per-tick curve. Run twice: the song's own compat flags, then linear pitch flipped.
@@ -2374,6 +2381,8 @@ static int dawNotesArm(const char* songPath) {
     DivDAW::tickMap(&e,1<<24,m);
     rowTicks=0;
     for (const DAWTick& k: m) if (k.order==0 && k.row==row) rowTicks++;
+    // a row playback never reaches (after an FFxx stop) has no ticks to look at
+    if (rowTicks<1) return -3;
     DAWCurve c;
     if (!DivDAW::forward(&e,chan,0,row,rowTicks*2,c)) return -2;
     if (target<0) target=c.pitch[rowTicks-1];
@@ -2395,7 +2404,7 @@ static int dawNotesArm(const char* songPath) {
   int base=pitchTick(len);
   int baseRoll=rollStart();
   printf("dawnotes: chan %d row %d (%d ticks): no delay -> pitch settles at tick %d, roll start +%d\n",chan,row,len,base,baseRoll);
-  if (base<0 || baseRoll!=0) { printf("  baseline: FAIL\n"); fails++; }
+  if (base<0 || baseRoll!=0) { printf("  baseline: FAIL\n"); fails++; return fails; }
   struct Case { int policy, val; };
   const Case cases[]={{2,5},{0,5},{0,len},{1,len},{1,len+1},{2,len+3}};
   for (const Case& c: cases) {
@@ -2406,10 +2415,109 @@ static int dawNotesArm(const char* songPath) {
     int play=pitchTick(l2);
     int roll=rollStart();
     // the roll puts the note where playback first plays its pitch, and leaves out a note that
-    // playback never plays (rollStart returns -1000 for a missing note)
-    bool ok=(play>=0) ? (roll==play-base) : (roll==-1000);
+    // a complete capture never plays (rollStart returns -1000 for a missing note); a failed
+    // capture (-2) or an unreachable row (-3) fails the case
+    bool ok=(play>=0) ? (roll==play-base) : (play==-1 && roll==-1000);
     printf("  delayBehavior %d, ED%.2X: playback first plays the note at %d, roll start +%d: %s\n",c.policy,c.val,play,roll,ok?"OK":"FAIL");
     if (!ok) fails++;
+  }
+
+  // execution order, each case written from scratch on rows 0-3 of order 0 and checked against
+  // the KON/KOFF writes forward() records over rows 0-3
+  p->newData[row][DIV_PAT_FX(col)]=-1;
+  p->newData[row][DIV_PAT_FXVAL(col)]=-1;
+  {
+    short ins=-1;
+    for (int r=0; r<e.curSubSong->patLen && ins<0; r++) if (p->newData[r][DIV_PAT_INS]>=0) ins=p->newData[r][DIV_PAT_INS];
+    std::vector<short> saved(&p->newData[0][0],&p->newData[0][0]+5*DIV_MAX_COLS);
+    const int savedCols=e.curPat[chan].effectCols;
+    const int savedPolicy=e.song.compatFlags.delayBehavior;
+    if (e.curPat[chan].effectCols<2) e.curPat[chan].effectCols=2;
+    e.song.compatFlags.delayBehavior=2;
+    auto clearRows=[&]() { for (int r=0; r<5; r++) for (int c=0; c<DIV_MAX_COLS; c++) p->newData[r][c]=-1; };
+    auto put=[&](int r, short note, short fx0, short v0, short fx1, short v1) {
+      p->newData[r][DIV_PAT_NOTE]=note;
+      if (note>=0 && note<180) p->newData[r][DIV_PAT_INS]=ins;
+      p->newData[r][DIV_PAT_FX(0)]=fx0; p->newData[r][DIV_PAT_FXVAL(0)]=v0;
+      p->newData[r][DIV_PAT_FX(1)]=fx1; p->newData[r][DIV_PAT_FXVAL(1)]=v1;
+    };
+    std::vector<DAWTick> m;
+    std::vector<DAWNote> notes;
+    std::vector<int> rs, kon, koff;
+    // tick map, the first starts of rows 0-4 of order 0, the roll, and forward's KON/KOFF ticks
+    auto run=[&]() {
+      DivDAW::tickMap(&e,1<<24,m);
+      rs.assign(5,-1);
+      for (int t=0; t<(int)m.size(); t++) if (m[t].rowStart && m[t].order==0 && m[t].row<5 && rs[m[t].row]<0) rs[m[t].row]=t;
+      for (int r=0; r<5; r++) if (rs[r]<0 || (r>0 && rs[r]<rs[r-1])) return false;
+      std::vector<DAWMark> marks;
+      DivDAW::rollNotes(&e,m,chan,notes,marks);
+      DAWCurve c;
+      if (!DivDAW::forward(&e,chan,0,0,rs[4],c)) return false;
+      kon.clear(); koff.clear();
+      for (int t=0; t<rs[4]; t++) { if (c.keyOn[t]) kon.push_back(t); if (c.keyOff[t]) koff.push_back(t); }
+      return true;
+    };
+    auto list=[](const std::vector<int>& v) { std::string o; for (int x: v) o+=" "+std::to_string(x); return o.empty()?std::string(" none"):o; };
+    auto spanNotes=[&]() { std::string o; for (const DAWNote& n: notes) if (n.start<rs[4]) o+=" "+std::to_string(n.start)+"-"+std::to_string(n.end); return o.empty()?std::string(" none"):o; };
+    if (ins<0) { printf("  no instrument in order 0: FAIL\n"); fails++; }
+    else {
+      // lax: a pending EDxx is replaced by the next row's own, so that row's note never plays
+      clearRows();
+      put(0,60,-1,-1,-1,-1);
+      if (!run()) { printf("  rows 0-4 of order 0 are not played in order: FAIL\n"); fails++; }
+      else {
+        const int L0=rs[1]-rs[0], L1=rs[2]-rs[1];
+        clearRows();
+        put(0,60,0xed,L0+2,-1,-1);
+        put(1,64,0xed,3,-1,-1);
+        bool r1=run();
+        int want=rs[1]+3;
+        bool okKon=r1 && kon.size()==1 && kon[0]==want;
+        int seen=0; bool okRoll=true;
+        for (const DAWNote& n: notes) if (n.start<rs[4]) { seen++; if (n.start!=want || n.note!=64) okRoll=false; }
+        okRoll=okRoll && seen==1;
+        bool fit=(L1>3);
+        printf("  lax ED%.2X then ED03 next row: playback KON at%s (want %d only), roll notes%s: %s\n",L0+2,list(kon).c_str(),want,spanNotes().c_str(),!fit?"SKIP (row 1 too short)":(okKon && okRoll)?"OK":"FAIL");
+        if (fit && !(okKon && okRoll)) fails++;
+        // ECxx counts from the delayed start: ED02 EC04 ends the note at 6
+        clearRows();
+        put(0,60,0xed,2,0xec,4);
+        bool r2=run();
+        bool cutKoff=false;
+        for (int t: koff) if (t==6) cutKoff=true;
+        bool kon2=r2 && !kon.empty() && kon[0]==2;
+        bool roll2=false;
+        for (const DAWNote& n: notes) if (n.start==2) roll2=(n.end==6 && n.endKind==DAW_END_CUT);
+        bool fit2=(6<rs[4]);
+        printf("  ED02 EC04: playback KON at%s KOFF at%s (want KON 2, KOFF 6), roll notes%s: %s\n",list(kon).c_str(),list(koff).c_str(),spanNotes().c_str(),!fit2?"SKIP (rows too short)":(kon2 && cutKoff && roll2)?"OK":"FAIL");
+        if (fit2 && !(kon2 && cutKoff && roll2)) fails++;
+        // an ECxx in a later row ends the note; lengthening it past there removes that ECxx
+        clearRows();
+        put(0,60,-1,-1,-1,-1);
+        put(1,-1,0xec,2,-1,-1);
+        bool r3=run();
+        DAWNote a; bool gotA=false;
+        for (const DAWNote& n: notes) if (n.start==0 && n.order==0 && n.row==0) { a=n; gotA=true; }
+        bool before=r3 && gotA && a.end==rs[1]+2 && a.endKind==DAW_END_CUT && a.endRow==1;
+        bool beforeKoff=false;
+        for (int t: koff) if (t==rs[1]+2) beforeKoff=true;
+        printf("  EC02 on row 1: playback KOFF at%s, roll notes%s (want end %d by the row 1 cut): %s\n",list(koff).c_str(),spanNotes().c_str(),rs[1]+2,(before && beforeKoff)?"OK":"FAIL");
+        if (!(before && beforeKoff)) fails++;
+        const int newEnd=rs[2]+1;
+        bool set=gotA && DivDAW::setNoteEnd(&e,m,chan,a,newEnd);
+        bool r4=run();
+        bool newKoff=false, oldKoff=false;
+        for (int t: koff) { if (t==newEnd) newKoff=true; if (t==rs[1]+2) oldKoff=true; }
+        bool rollEnd=false;
+        for (const DAWNote& n: notes) if (n.start==0 && n.row==0) rollEnd=(n.end==newEnd);
+        printf("  lengthen to %d: %s, playback KOFF at%s (want %d, not %d), roll notes%s: %s\n",newEnd,set?"done":"refused",list(koff).c_str(),newEnd,rs[1]+2,spanNotes().c_str(),(set && r4 && newKoff && !oldKoff && rollEnd)?"OK":"FAIL");
+        if (!(set && r4 && newKoff && !oldKoff && rollEnd)) fails++;
+      }
+    }
+    memcpy(&p->newData[0][0],saved.data(),saved.size()*sizeof(short));
+    e.curPat[chan].effectCols=savedCols;
+    e.song.compatFlags.delayBehavior=savedPolicy;
   }
   printf("dawnotes: %s\n",fails?"FAIL":"PASS");
   finishLogFile();
@@ -2681,11 +2789,11 @@ int main(int argc, char** argv) {
     return ps2SongArm(argv[2],argv[3]);
   }
   if (strcmp(mode,"ps2")==0) { DivEngine e; return ps2Arm(e); }
-  if (strcmp(mode,"dawnotes")==0) return dawNotesArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
-  if (strcmp(mode,"dawedit")==0) return dawEditArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
-  if (strcmp(mode,"dawlen")==0) return dawLenArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
-  if (strcmp(mode,"dawmap")==0) return dawMapArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
-  if (strcmp(mode,"daw")==0) return dawArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
+  if (strcmp(mode,"dawnotes")==0) return withLogClosed(dawNotesArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
+  if (strcmp(mode,"dawedit")==0) return withLogClosed(dawEditArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
+  if (strcmp(mode,"dawlen")==0) return withLogClosed(dawLenArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
+  if (strcmp(mode,"dawmap")==0) return withLogClosed(dawMapArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
+  if (strcmp(mode,"daw")==0) return withLogClosed(dawArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
   if (strcmp(mode,"osc")==0) {
     DivEngine e;

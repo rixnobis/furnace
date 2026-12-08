@@ -29,8 +29,10 @@
 namespace {
   struct DAWViewState {
     std::vector<DAWTick> map;
-    // first tick of each order as played, -1 = not reached
-    std::vector<int> orderStart, orderEnd;
+    // one clip per contiguous run of an order as played: a jump back into an order that already
+    // played starts a new clip
+    struct Clip { int order, start, end; };
+    std::vector<Clip> clips;
     // for a row-start tick: how many ticks that row plays
     std::vector<int> rowLen;
     DivSubSong* builtFor=NULL;
@@ -42,11 +44,16 @@ namespace {
     // selected channel's register curve over the whole song (PS1 only), -1 = not built
     DAWCurve curve;
     int curveChan=-1;
+    // false: forward() stopped before the end of the map (or the system is not PS1)
+    bool curveComplete=false;
     // a note being dragged in the roll
     bool dragging=false;
     // true: the drag started on the note's right edge and sets its end
     bool resizing=false;
     DAWNote dragFrom;
+    // what the drag was started on; a change to either cancels it
+    DivSubSong* dragSub=NULL;
+    int dragChan=-1;
     // content hash of every channel's patterns in the order list, checked every few frames, so
     // edits made elsewhere (pattern editor, undo) rebuild the map and the lanes
     unsigned long long songHash=0;
@@ -54,8 +61,24 @@ namespace {
   };
   DAWViewState dv;
 
+  // everything the tick map and the roll depend on: patterns, the order list, and the timing
+  // inputs (speeds, virtual tempo, tick rate, grooves, compat flags), so a speed change alone
+  // also rebuilds
   unsigned long long patternHash(DivEngine* e) {
     unsigned long long h=1469598103934665603ULL;
+    auto mix=[&](const void* data, size_t n) {
+      const unsigned char* b=(const unsigned char*)data;
+      for (size_t i=0; i<n; i++) { h^=b[i]; h*=1099511628211ULL; }
+    };
+    DivSubSong* sub=e->curSubSong;
+    mix(&sub->speeds,sizeof(sub->speeds));
+    mix(&sub->virtualTempoN,sizeof(sub->virtualTempoN));
+    mix(&sub->virtualTempoD,sizeof(sub->virtualTempoD));
+    mix(&sub->hz,sizeof(sub->hz));
+    mix(&sub->patLen,sizeof(sub->patLen));
+    mix(&sub->ordersLen,sizeof(sub->ordersLen));
+    for (const DivGroovePattern& g: e->song.grooves) mix(&g,sizeof(g));
+    mix(&e->song.compatFlags,sizeof(e->song.compatFlags));
     int chans=e->getTotalChannelCount();
     for (int c=0; c<chans; c++) {
       h^=(unsigned long long)e->curPat[c].effectCols; h*=1099511628211ULL;
@@ -105,15 +128,16 @@ void FurnaceGUI::drawDAWView() {
       DivDAW::tickMap(e,1<<22,dv.map);
       e->setOrder(ord);
       int n=e->curSubSong->ordersLen;
-      dv.orderStart.assign(n,-1);
-      dv.orderEnd.assign(n,-1);
+      dv.clips.clear();
       DivDAW::rowLengths(dv.map,dv.rowLen);
       for (int t=0; t<(int)dv.map.size(); t++) {
         int o=dv.map[t].order;
         if (o<0 || o>=n) continue;
-        if (dv.orderStart[o]<0) dv.orderStart[o]=t;
-        dv.orderEnd[o]=t+1;
+        if (dv.clips.empty() || dv.clips.back().order!=o || dv.clips.back().end!=t) dv.clips.push_back({o,t,t+1});
+        else dv.clips.back().end=t+1;
       }
+      // the notes a drag was started on may have moved
+      dv.dragging=false;
       dv.builtFor=e->curSubSong;
       dv.builtOrders=n;
       dv.stale=false;
@@ -123,6 +147,25 @@ void FurnaceGUI::drawDAWView() {
     }
     int chans=e->getTotalChannelCount();
     if (dv.chan>=chans) dv.chan=0;
+    if (dv.dragging && (dv.dragSub!=e->curSubSong || dv.dragChan!=dv.chan)) dv.dragging=false;
+    // one undo step for a roll edit: every pattern of the channel in the order list (a move or a
+    // new end can touch rows in two patterns), plus the channel's effect column count when the
+    // edit added a column, which pattern undo does not carry
+    auto dawEdit=[&](auto fn) {
+      const int ch=dv.chan;
+      UndoRegion reg(0,ch,0,e->curSubSong->ordersLen-1,ch,e->curSubSong->patLen-1);
+      const unsigned char colsBefore=e->curPat[ch].effectCols;
+      prepareUndo(GUI_UNDO_PATTERN_EDIT,reg);
+      if (!fn()) return false;
+      makeUndo(GUI_UNDO_PATTERN_EDIT,reg);
+      const unsigned char colsAfter=e->curPat[ch].effectCols;
+      // a column is only added to hold an effect written into it, so the step was pushed
+      if (colsAfter!=colsBefore && !undoHist.empty()) {
+        size_t off=(size_t)((unsigned char*)&e->curSubSong->pat[ch].effectCols-(unsigned char*)e->curSubSong);
+        undoHist.back().other.push_back(UndoOtherData(GUI_UNDO_TARGET_SUBSONG,(int)e->getCurrentSubSong(),off,colsBefore,colsAfter));
+      }
+      return true;
+    };
 
     if (ImGui::Button(_("Refresh"))) dv.stale=true;
     if (playing) {
@@ -181,11 +224,11 @@ void FurnaceGUI::drawDAWView() {
         float y0=origin.y+laneH*(float)c;
         if (c==dv.chan) dl->AddRectFilled(ImVec2(origin.x,y0),ImVec2(origin.x+width,y0+laneH),selCol);
         dl->AddText(ImVec2(origin.x,y0),textCol,e->getChannelShortName(c));
-        for (int o=0; o<(int)dv.orderStart.size(); o++) {
-          if (dv.orderStart[o]<0) continue;
+        for (const DAWViewState::Clip& cl: dv.clips) {
+          int o=cl.order;
           int pat=e->curOrders->ord[c][o];
-          ImVec2 a(origin.x+nameW+px*(float)dv.orderStart[o],y0+1.0f);
-          ImVec2 b(origin.x+nameW+px*(float)dv.orderEnd[o],y0+laneH-1.0f);
+          ImVec2 a(origin.x+nameW+px*(float)cl.start,y0+1.0f);
+          ImVec2 b(origin.x+nameW+px*(float)cl.end,y0+laneH-1.0f);
           dl->AddRectFilled(a,b,clipColor(pat),2.0f);
           dl->AddRect(a,b,gridCol,2.0f);
           char label[16];
@@ -229,7 +272,7 @@ void FurnaceGUI::drawDAWView() {
         for (int t=0; t<(int)dv.map.size(); t++) {
           if (!dv.map[t].rowStart) continue;
           float x=origin.x+nameW+px*(float)t;
-          bool ordStart=(t==dv.orderStart[dv.map[t].order]);
+          bool ordStart=(t==0 || dv.map[t-1].order!=dv.map[t].order);
           // skip row lines closer than 4 px to the last one drawn
           if (!ordStart && x-lastX<4.0f*dpiScale) continue;
           lastX=x;
@@ -255,6 +298,8 @@ void FurnaceGUI::drawDAWView() {
               if (!playing) {
                 dv.dragging=true;
                 dv.dragFrom=rn;
+                dv.dragSub=e->curSubSong;
+                dv.dragChan=dv.chan;
                 dv.resizing=(ImGui::GetMousePos().x>=b.x-4.0f*dpiScale);
               }
             }
@@ -285,22 +330,16 @@ void FurnaceGUI::drawDAWView() {
           if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && dv.resizing) {
             dv.dragging=false;
             if (!playing && newEnd!=dv.dragFrom.end) {
-              prepareUndo(GUI_UNDO_PATTERN_EDIT);
-              if (DivDAW::setNoteEnd(e,dv.map,dv.chan,dv.dragFrom,newEnd)) {
-                makeUndo(GUI_UNDO_PATTERN_EDIT);
-                MARK_MODIFIED;
+              if (dawEdit([&]() { return DivDAW::setNoteEnd(e,dv.map,dv.chan,dv.dragFrom,newEnd); })) {
                 dv.stale=true;
               } else {
-                showError(_("can't end the note there: past the next note, on an occupied cell, or a cut/delay the song would ignore"));
+                showError(_("can't end the note there: past the next note, on an occupied cell or a row with its own delay, or a cut/delay the song would ignore"));
               }
             }
           } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             dv.dragging=false;
             if (!playing && (to!=dv.dragFrom.start || nn!=dv.dragFrom.note)) {
-              prepareUndo(GUI_UNDO_PATTERN_EDIT);
-              if (DivDAW::moveNote(e,dv.map,dv.chan,dv.dragFrom,to,(short)nn)) {
-                makeUndo(GUI_UNDO_PATTERN_EDIT);
-                MARK_MODIFIED;
+              if (dawEdit([&]() { return DivDAW::moveNote(e,dv.map,dv.chan,dv.dragFrom,to,(short)nn); })) {
                 dv.stale=true;
               } else {
                 showError(_("can't move the note there: the cell holds a note, the delay would be ignored, or no effect column is free"));
@@ -321,9 +360,18 @@ void FurnaceGUI::drawDAWView() {
         // automation lanes: what playback wrote to this channel's voice, tick by tick
         if (dv.curveChan!=dv.chan && !playing) {
           unsigned char ord=e->getOrder();
-          DivDAW::forward(e,dv.chan,0,0,(int)dv.map.size(),dv.curve);
+          dv.curveComplete=DivDAW::forward(e,dv.chan,0,0,(int)dv.map.size(),dv.curve);
           e->setOrder(ord);
           dv.curveChan=dv.chan;
+        }
+        if (dv.curveChan==dv.chan && !dv.curveComplete) {
+          if (e->song.systemLen<1 || e->song.system[0]!=DIV_SYSTEM_PS1) {
+            ImGui::TextUnformatted(_("automation lanes: PS1 only"));
+          } else {
+            int last=-1;
+            for (int t=0; t<dv.curve.ticks(); t++) if (dv.curve.pitch[t]>=0 || dv.curve.volL[t]>=0) last=t;
+            ImGui::Text(_("automation lanes incomplete: playback stopped capturing after tick %d of %d"),last+1,(int)dv.map.size());
+          }
         }
         if (dv.curveChan==dv.chan) {
           const float laneHt=ImGui::GetTextLineHeight()*2.5f;
@@ -350,19 +398,28 @@ void FurnaceGUI::drawDAWView() {
             dl->AddText(lo,textCol,lane?_("volume"):_("pitch"));
             if (vmax<0) continue;
             if (vmax==vmin) vmax=vmin+1;
-            float prevX=0, prevY=0;
-            bool have=false;
-            for (int t=0; t<dv.curve.ticks(); t++) {
-              int v=lane?vol(t):dv.curve.pitch[t];
-              if (v<0) { have=false; continue; }
+            // only the ticks inside the visible part of the lane; every tick holds the value in
+            // force, so the first visible one carries a step held from before the edge
+            const ImVec2 clipA=dl->GetClipRectMin(), clipB=dl->GetClipRectMax();
+            const int ticks=dv.curve.ticks();
+            int t0=(int)floorf((clipA.x-lo.x-nameW)/px)-1;
+            int t1=(int)ceilf((clipB.x-lo.x-nameW)/px)+1;
+            t0=CLAMP(t0,0,ticks);
+            t1=CLAMP(t1,0,ticks);
+            auto yOf=[&](int v) { return lo.y+laneHt-1.0f-(laneHt-2.0f)*(float)(v-vmin)/(float)(vmax-vmin); };
+            // steps, one horizontal line per run of equal values
+            int runV=-1;
+            float runX=0, runY=0;
+            for (int t=t0; t<=t1; t++) {
+              int v=(t<t1)?(lane?vol(t):dv.curve.pitch[t]):-2;
+              if (v==runV) continue;
               float x=lo.x+nameW+px*(float)t;
-              float y=lo.y+laneHt-1.0f-(laneHt-2.0f)*(float)(v-vmin)/(float)(vmax-vmin);
-              // steps: hold the previous value until this tick, then move
-              if (have) {
-                dl->AddLine(ImVec2(prevX,prevY),ImVec2(x,prevY),textCol);
-                if (y!=prevY) dl->AddLine(ImVec2(x,prevY),ImVec2(x,y),textCol);
+              float y=(v>=0)?yOf(v):0.0f;
+              if (runV>=0) {
+                dl->AddLine(ImVec2(runX,runY),ImVec2(x,runY),textCol);
+                if (v>=0) dl->AddLine(ImVec2(x,runY),ImVec2(x,y),textCol);
               }
-              prevX=x; prevY=y; have=true;
+              runV=v; runX=x; runY=y;
             }
             if (ImGui::IsMouseHoveringRect(ImVec2(lo.x+nameW,lo.y),ImVec2(lo.x+width,lo.y+laneHt)) && ImGui::IsWindowHovered()) {
               int t=(int)((ImGui::GetMousePos().x-lo.x-nameW)/px);

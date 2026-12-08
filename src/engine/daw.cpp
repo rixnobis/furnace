@@ -3,6 +3,29 @@
 #include <algorithm>
 #include "engine.h"
 
+// Analysis mode for a silent pass. Song playback is stopped only if it is running (stop() also
+// ends a sample preview), with MIDI still attached so external notes get their note-offs. Then
+// MIDI output is detached for the whole pass, setup and reset() included, and pattern repeat is
+// turned off; both come back when the pass ends.
+struct DivDAW::Quiet {
+  DivEngine* e;
+  bool repeat;
+  TAMidiOut* midi;
+  Quiet(DivEngine* eng): e(eng), repeat(false), midi(NULL) {
+    if (e->playing) e->stop();
+    repeat=e->repeatPattern;
+    e->repeatPattern=false;
+    if (e->output) {
+      midi=e->output->midiOut;
+      e->output->midiOut=NULL;
+    }
+  }
+  ~Quiet() {
+    e->repeatPattern=repeat;
+    if (e->output) e->output->midiOut=midi;
+  }
+};
+
 bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWCurve& out) {
   out.pitch.assign(ticks,-1);
   out.volL.assign(ticks,-1);
@@ -16,8 +39,7 @@ bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWC
   // the platform writes voice registers at (voice<<4)+reg; channel n is voice n
   const unsigned int base=(unsigned int)chan<<4;
   bool complete=false;
-  e->stop();
-  e->repeatPattern=false;
+  Quiet quiet(e);
   e->setOrder(order);
   e->synchronizedSoft([&]() {
     e->curOrder=order;
@@ -50,10 +72,12 @@ bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWC
     kon=false;
     koff=false;
     int t=0;
+    // only a stop ends the capture: nextTick() reports the wrap before the last row is over, and
+    // playback goes on through jumps and the loop the way tickMap follows it
     for (; t<ticks; t++) {
-      bool wrapped=e->nextTick();
+      e->nextTick();
       take();
-      if (wrapped || !e->playing) break;
+      if (!e->playing) break;
       out.pitch[t]=pv;
       out.volL[t]=lv;
       out.volR[t]=rv;
@@ -77,8 +101,7 @@ bool DivDAW::forward(DivEngine* e, int chan, int order, int row, int ticks, DAWC
 bool DivDAW::tickMap(DivEngine* e, int maxTicks, std::vector<DAWTick>& out) {
   out.clear();
   if (e->curSubSong->ordersLen<1 || maxTicks<1) return false;
-  e->stop();
-  e->repeatPattern=false;
+  Quiet quiet(e);
   e->setOrder(0);
   e->synchronizedSoft([&]() {
     e->curOrder=0;
@@ -127,6 +150,21 @@ void DivDAW::rowLengths(const std::vector<DAWTick>& map, std::vector<int>& out) 
   }
 }
 
+namespace {
+// delayBehavior as playback.cpp applies it. EDxx (processRowPre): 0 honours values below the
+// row's ticks, 1 up to them, 2 any. ECxx (processRow): 2 any, else below the row's ticks.
+bool dawDelayOk(int policy, int v, int rowTicks) {
+  if (v<=0) return false;
+  if (policy==0) return v<rowTicks;
+  if (policy==1) return v<=rowTicks;
+  return true;
+}
+bool dawCutOk(int policy, int v, int rowTicks) {
+  if (v<=0) return false;
+  return policy==2 || v<rowTicks;
+}
+}
+
 void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, std::vector<DAWNote>& notes, std::vector<DAWMark>& marks) {
   notes.clear();
   marks.clear();
@@ -135,44 +173,83 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
   rowLengths(map,len);
   const int total=(int)map.size();
   const int policy=e->song.compatFlags.delayBehavior;
-  auto honoured=[&](int v, int rowTicks) {
-    if (v<=0) return false;
-    if (policy==0) return v<rowTicks;
-    if (policy==1) return v<=rowTicks;
-    return true;
-  };
-  // events in play order: a delayed note can land after the next row's own note
-  struct Ev { int tick; short note; bool cut; int order, row; };
+  const int cols=e->curPat[chan].effectCols;
+  // channel events in execution order. On one tick a delayed row runs first (phase 0), then the
+  // row starting there (1), then the cut timer (2, it is ticked after nextRow).
+  struct Ev { int tick, phase, seq; short note; bool cut, dead; int order, row; };
   std::vector<Ev> ev;
+  int seq=0, cutAt=-1;
+  auto patAt=[&](int order) { return e->curPat[chan].getPattern(e->curOrders->ord[chan][order],false); };
+  // a row runs at its start, or when its EDxx expires: note, markers, and ECxx counted from there
+  auto exec=[&](int order, int row, int at, int rowTicks, int phase) {
+    DivPattern* p=patAt(order);
+    int cut=0;
+    for (int x=0; x<cols; x++) {
+      short fx=p->newData[row][DIV_PAT_FX(x)], fv=p->newData[row][DIV_PAT_FXVAL(x)];
+      if (fv<0) fv=0;
+      if (fx==0xec && dawCutOk(policy,fv,rowTicks)) cut=fv;
+      else if (fx==0x0c || fx==0x90 || fx==0x91 || fx==0x92) marks.push_back({at,fx,fv});
+    }
+    short n=p->newData[row][DIV_PAT_NOTE];
+    if (n>=0 && n!=DIV_NOTE_NULL_PAT && n!=DIV_MACRO_REL) ev.push_back({at,phase,seq++,n,false,false,order,row});
+    if (cut>0) {
+      // one cut timer per channel: a new ECxx replaces one that has not fired yet
+      if (cutAt>=0 && ev[cutAt].tick>=at) ev[cutAt].dead=true;
+      ev.push_back({at+cut,2,seq++,-1,true,false,order,row});
+      cutAt=(int)ev.size()-1;
+    }
+  };
+  bool pend=false;
+  int pendAt=0, pendOrd=0, pendRow=0, pendLen=0;
   for (int t=0; t<total; t++) {
+    // the delay countdown runs before nextRow: a delay as long as its row fires ahead of the next
+    if (pend && pendAt==t) {
+      exec(pendOrd,pendRow,t,pendLen,0);
+      pend=false;
+    }
     const DAWTick& k=map[t];
     if (!k.rowStart) continue;
-    DivPattern* p=e->curPat[chan].getPattern(e->curOrders->ord[chan][k.order],false);
-    int delay=0, cut=-1;
-    for (int x=0; x<e->curPat[chan].effectCols; x++) {
+    // outside lax a delay still pending at the next row never runs
+    if (policy!=2) pend=false;
+    DivPattern* p=patAt(k.order);
+    int delay=0;
+    for (int x=0; x<cols; x++) {
       short fx=p->newData[k.row][DIV_PAT_FX(x)], fv=p->newData[k.row][DIV_PAT_FXVAL(x)];
-      if (fv<0) fv=0;
-      if (fx==0xed && honoured(fv,len[t])) delay=fv;
-      else if (fx==0xec && honoured(fv,len[t])) cut=fv;
-      else if (fx==0x0c || fx==0x90 || fx==0x91 || fx==0x92) marks.push_back({t,fx,fv});
+      if (fx==0xed && dawDelayOk(policy,(fv<0)?0:fv,len[t])) delay=fv;
     }
-    short n=p->newData[k.row][DIV_PAT_NOTE];
-    if (n>=0 && n!=DIV_NOTE_NULL_PAT && n!=DIV_MACRO_REL) ev.push_back({t+delay,n,false,k.order,k.row});
-    if (cut>=0) ev.push_back({t+cut,-1,true,k.order,k.row});
+    if (delay>0) {
+      // replaces a pending delay, whose row then never runs
+      pend=true;
+      pendAt=t+delay;
+      pendOrd=k.order;
+      pendRow=k.row;
+      pendLen=len[t];
+    } else {
+      exec(k.order,k.row,t,len[t],1);
+    }
   }
-  // same tick: the later row wins, so it sorts last (stable sort keeps row order)
-  std::stable_sort(ev.begin(),ev.end(),[](const Ev& x, const Ev& y) { return x.tick<y.tick; });
+  std::stable_sort(ev.begin(),ev.end(),[](const Ev& x, const Ev& y) {
+    if (x.tick!=y.tick) return x.tick<y.tick;
+    if (x.phase!=y.phase) return x.phase<y.phase;
+    return x.seq<y.seq;
+  });
+  std::stable_sort(marks.begin(),marks.end(),[](const DAWMark& x, const DAWMark& y) { return x.tick<y.tick; });
   int open=-1;
   for (const Ev& v: ev) {
+    if (v.dead) continue;
     if (v.tick>=total) break;
     if (open>=0) {
-      notes[open].end=v.tick;
+      DAWNote& o=notes[open];
+      o.end=v.tick;
+      o.endKind=v.cut?DAW_END_CUT:((v.note<180)?DAW_END_NOTE:DAW_END_OFF);
+      o.endOrder=v.order;
+      o.endRow=v.row;
       // a note whose time is taken by another event on the same tick never sounds
-      if (notes[open].end<=notes[open].start) notes.erase(notes.begin()+open);
+      if (o.end<=o.start) notes.erase(notes.begin()+open);
       open=-1;
     }
     if (!v.cut && v.note<180) {
-      notes.push_back({v.tick,total,v.note,v.order,v.row});
+      notes.push_back({v.tick,total,v.note,v.order,v.row,DAW_END_SONG,-1,-1});
       open=(int)notes.size()-1;
     }
   }
@@ -181,6 +258,7 @@ void DivDAW::rollNotes(DivEngine* e, const std::vector<DAWTick>& map, int chan, 
 bool DivDAW::moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, const DAWNote& n, int to, short note) {
   if (chan<0 || chan>=e->getTotalChannelCount()) return false;
   if (to<0 || to>=(int)map.size() || note<0 || note>=180) return false;
+  if (n.order<0 || n.order>=e->curSubSong->ordersLen || n.row<0 || n.row>=e->curSubSong->patLen) return false;
   int t0=to;
   while (t0>0 && !map[t0].rowStart) t0--;
   if (!map[t0].rowStart) return false;
@@ -188,9 +266,14 @@ bool DivDAW::moveNote(DivEngine* e, const std::vector<DAWTick>& map, int chan, c
   rowLengths(map,len);
   const int delay=to-t0;
   const int policy=e->song.compatFlags.delayBehavior;
-  if (delay>0 && ((policy==0 && delay>=len[t0]) || (policy==1 && delay>len[t0]))) return false;
+  // EDxx holds one byte
+  if (delay>0xff) return false;
+  if (delay>0 && !dawDelayOk(policy,delay,len[t0])) return false;
   const int dOrd=map[t0].order, dRow=map[t0].row;
   const int cols=e->curPat[chan].effectCols;
+  // the note must still be where the roll saw it (an undo or edit since then moves it)
+  DivPattern* srcRead=e->curPat[chan].getPattern(e->curOrders->ord[chan][n.order],false);
+  if (srcRead->newData[n.row][DIV_PAT_NOTE]!=n.note) return false;
   DivPattern* src=e->curPat[chan].getPattern(e->curOrders->ord[chan][n.order],true);
   DivPattern* dst=e->curPat[chan].getPattern(e->curOrders->ord[chan][dOrd],true);
   const bool same=(src==dst && n.row==dRow);
@@ -236,6 +319,7 @@ bool DivDAW::setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan,
   if (chan<0 || chan>=e->getTotalChannelCount()) return false;
   const int total=(int)map.size();
   if (end<=n.start || end>total) return false;
+  if (n.order<0 || n.order>=e->curSubSong->ordersLen || n.row<0 || n.row>=e->curSubSong->patLen) return false;
   std::vector<DAWNote> notes;
   std::vector<DAWMark> marks;
   rollNotes(e,map,chan,notes,marks);
@@ -246,84 +330,105 @@ bool DivDAW::setNoteEnd(DivEngine* e, const std::vector<DAWTick>& map, int chan,
   std::vector<int> len;
   rowLengths(map,len);
   const int policy=e->song.compatFlags.delayBehavior;
-  auto honoured=[&](int v, int rowTicks) {
-    if (v<=0) return false;
-    if (policy==0) return v<rowTicks;
-    if (policy==1) return v<=rowTicks;
-    return true;
-  };
   const int cols=e->curPat[chan].effectCols;
+  auto patRead=[&](int order) { return e->curPat[chan].getPattern(e->curOrders->ord[chan][order],false); };
   auto patAt=[&](int order) { return e->curPat[chan].getPattern(e->curOrders->ord[chan][order],true); };
   auto rowStartOf=[&](int t) { while (t>0 && !map[t].rowStart) t--; return t; };
   auto fxCol=[&](DivPattern* p, int row, short fx) {
     for (int x=0; x<cols; x++) if (p->newData[row][DIV_PAT_FX(x)]==fx) return x;
     return -1;
   };
-  // plan the new terminator before touching anything
-  const int ownStart=rowStartOf(n.start);
+  auto freeCol=[&](DivPattern* p, int row, short fx) {
+    int c=fxCol(p,row,fx);
+    for (int x=0; x<cols && c<0; x++) if (p->newData[row][DIV_PAT_FX(x)]<0) c=x;
+    if (c<0 && cols<DIV_MAX_EFFECTS) c=cols;
+    return c;
+  };
+  // the note must still be where the roll saw it
+  if (patRead(n.order)->newData[n.row][DIV_PAT_NOTE]!=n.note) return false;
+  // the tick its row started (the note itself may start later, after EDxx)
+  int ownStart=-1;
+  for (int t=std::min(n.start,total-1); t>=0; t--) {
+    if (map[t].rowStart && map[t].order==n.order && map[t].row==n.row) {
+      ownStart=t;
+      break;
+    }
+  }
+  if (ownStart<0) return false;
   DivPattern* own=patAt(n.order);
-  int tOrd=-1, tRow=-1, tCol=-1, tVal=0;
+  // the cell holding what ends the note now; the edit removes exactly that event
+  DivPattern* termPat=NULL;
+  int termRow=-1;
+  if (n.endKind==DAW_END_OFF || n.endKind==DAW_END_CUT) {
+    if (n.endOrder<0 || n.endOrder>=e->curSubSong->ordersLen || n.endRow<0) return false;
+    termPat=patAt(n.endOrder);
+    termRow=n.endRow;
+    short d=termPat->newData[termRow][DIV_PAT_NOTE];
+    if (n.endKind==DAW_END_OFF && d!=DIV_NOTE_OFF && d!=DIV_NOTE_REL) return false;
+    if (n.endKind==DAW_END_CUT) {
+      if (fxCol(termPat,termRow,0xec)<0) return false;
+      // an ECxx in a row with a note of its own is that note's
+      if (!(termPat==own && termRow==n.row) && d>=0 && d<180) return false;
+    }
+  }
+  // plan the new terminator before touching anything
+  DivPattern* tp=NULL;
+  int tRow=-1, tCol=-1, tVal=0;
   bool useCut=false;
   if (end<nextStart) {
     if (end<ownStart+len[ownStart]) {
+      // ECxx in the note's row, counted from when the row runs (its EDxx included)
       useCut=true;
-      tOrd=n.order; tRow=n.row; tVal=end-ownStart;
-      if (!honoured(tVal,len[ownStart])) return false;
-      tCol=fxCol(own,n.row,0xec);
-      if (tCol<0) for (int x=0; x<cols && tCol<0; x++) if (own->newData[n.row][DIV_PAT_FX(x)]<0) tCol=x;
-      if (tCol<0 && cols<DIV_MAX_EFFECTS) tCol=cols;
+      tp=own;
+      tRow=n.row;
+      tVal=end-n.start;
+      if (tVal>0xff || !dawCutOk(policy,tVal,len[ownStart])) return false;
+      tCol=freeCol(own,n.row,0xec);
       if (tCol<0) return false;
     } else {
       int rs=rowStartOf(end);
-      tOrd=map[rs].order; tRow=map[rs].row; tVal=end-rs;
-      DivPattern* p=patAt(tOrd);
-      short d=p->newData[tRow][DIV_PAT_NOTE];
-      if (d>=0 && d!=DIV_NOTE_NULL_PAT) {
-        // only the off that ends this note today may sit there
-        bool ownOff=(d==DIV_NOTE_OFF || d==DIV_NOTE_REL) && rs+((fxCol(p,tRow,0xed)>=0)?p->newData[tRow][DIV_PAT_FXVAL(fxCol(p,tRow,0xed))]:0)==n.end;
-        if (!ownOff) return false;
-      }
+      tp=patAt(map[rs].order);
+      tRow=map[rs].row;
+      tVal=end-rs;
+      const bool ownOff=(n.endKind==DAW_END_OFF && tp==termPat && tRow==termRow);
+      short d=tp->newData[tRow][DIV_PAT_NOTE];
+      // only the off that ends this note today may sit there
+      if (d>=0 && d!=DIV_NOTE_NULL_PAT && !ownOff) return false;
+      // any other EDxx in that row would move the off
+      if (fxCol(tp,tRow,0xed)>=0 && !ownOff) return false;
       if (tVal>0) {
-        if (!honoured(tVal,len[rs])) return false;
-        tCol=fxCol(p,tRow,0xed);
-        if (tCol<0) for (int x=0; x<cols && tCol<0; x++) if (p->newData[tRow][DIV_PAT_FX(x)]<0) tCol=x;
-        if (tCol<0 && cols<DIV_MAX_EFFECTS) tCol=cols;
+        if (tVal>0xff || !dawDelayOk(policy,tVal,len[rs])) return false;
+        tCol=freeCol(tp,tRow,0xed);
         if (tCol<0) return false;
       }
     }
   }
-  // remove the current terminator: ECxx in the note's row, or an off/release timed to n.end
-  int ec=fxCol(own,n.row,0xec);
-  if (ec>=0) {
-    own->newData[n.row][DIV_PAT_FX(ec)]=-1;
-    own->newData[n.row][DIV_PAT_FXVAL(ec)]=-1;
-  }
-  for (int t=n.start+1; t<=n.end && t<total; t++) {
-    if (!map[t].rowStart) continue;
-    DivPattern* p=patAt(map[t].order);
-    short d=p->newData[map[t].row][DIV_PAT_NOTE];
-    if (d!=DIV_NOTE_OFF && d!=DIV_NOTE_REL) continue;
-    int ed=fxCol(p,map[t].row,0xed);
-    int at=t+((ed>=0)?p->newData[map[t].row][DIV_PAT_FXVAL(ed)]:0);
-    if (at!=n.end) continue;
-    p->newData[map[t].row][DIV_PAT_NOTE]=-1;
-    if (ed>=0) {
-      p->newData[map[t].row][DIV_PAT_FX(ed)]=-1;
-      p->newData[map[t].row][DIV_PAT_FXVAL(ed)]=-1;
+  // remove the current terminator
+  if (termPat!=NULL) {
+    if (n.endKind==DAW_END_CUT) {
+      for (int x=0; x<cols; x++) if (termPat->newData[termRow][DIV_PAT_FX(x)]==0xec) {
+        termPat->newData[termRow][DIV_PAT_FX(x)]=-1;
+        termPat->newData[termRow][DIV_PAT_FXVAL(x)]=-1;
+      }
+    } else {
+      termPat->newData[termRow][DIV_PAT_NOTE]=-1;
+      for (int x=0; x<cols; x++) if (termPat->newData[termRow][DIV_PAT_FX(x)]==0xed) {
+        termPat->newData[termRow][DIV_PAT_FX(x)]=-1;
+        termPat->newData[termRow][DIV_PAT_FXVAL(x)]=-1;
+      }
     }
   }
   // write the new one
-  if (tOrd>=0) {
-    DivPattern* p=patAt(tOrd);
+  if (tp!=NULL) {
     if (tCol>=e->curPat[chan].effectCols) e->curPat[chan].effectCols=tCol+1;
     if (useCut) {
-      p->newData[tRow][DIV_PAT_FX(tCol)]=0xec;
-      p->newData[tRow][DIV_PAT_FXVAL(tCol)]=tVal;
+      tp->newData[tRow][DIV_PAT_FX(tCol)]=0xec;
+      tp->newData[tRow][DIV_PAT_FXVAL(tCol)]=tVal;
     } else {
-      p->newData[tRow][DIV_PAT_NOTE]=DIV_NOTE_OFF;
+      tp->newData[tRow][DIV_PAT_NOTE]=DIV_NOTE_OFF;
       if (tVal>0) {
-        p->newData[tRow][DIV_PAT_FX(tCol)]=0xed;
-        p->newData[tRow][DIV_PAT_FXVAL(tCol)]=tVal;
+        tp->newData[tRow][DIV_PAT_FX(tCol)]=0xed;
+        tp->newData[tRow][DIV_PAT_FXVAL(tCol)]=tVal;
       }
     }
   }
