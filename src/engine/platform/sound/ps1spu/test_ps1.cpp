@@ -2094,7 +2094,7 @@ static int oscArm(DivEngine& e) {
 }
 
 
-// PS2 SPU2 as two PS1 cores (Board#2521): output rate 48 kHz; a 1 kHz tone sampled at 48 kHz
+// PS2 SPU2 as two PS1 cores: output rate 48 kHz; a 1 kHz tone sampled at 48 kHz
 // plays at 1 kHz on C-4 (in tune at the 48 kHz pitch scale); a voice on core 0 (channel 0) and one on core 1 (channel 24) each sound alone,
 // each stays silent when only the other plays, and together their output is the sum of the
 // two solo renders sample for sample.
@@ -2258,7 +2258,7 @@ static int withLogClosed(int ret) {
   return ret;
 }
 
-// DAW view round trip (Board#2259): for a span with slide, vibrato and volume-slide commands,
+// DAW view round trip: for a span with slide, vibrato and volume-slide commands,
 // clearing the span's effect cells and writing DivDAW::quantise(forward(span)) back must play
 // the same per-tick curve. Run twice: the song's own compat flags, then linear pitch flipped.
 // DAW view tick map: against the engine's own timestamp walk, and against a speed change
