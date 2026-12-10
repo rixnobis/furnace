@@ -2654,6 +2654,33 @@ static int ramHighArm() {
     printf("ramhigh: high %s before the write applies: %.1f Hz (want 1000): %s\n",order?"left at 1":"changed to 2",hz,o?"OK":"FAIL");
     if (!o) ok=false;
   }
+  {
+    // a reverb base at or past the work area end (high bits 3, 0xfb28: 0xfeca0 samples, end at
+    // 0xfeca0) must not hang the render; it reads as reverb off
+    PS1SPUBridge b;
+    b.useRAM(ram.data(),2*1024*1024);
+    b.setReverbEnd(0xfeca0*2);
+    b.writeReg(0xd84,0x3fff);
+    b.writeReg(0xd86,0x3fff);
+    b.writeReg(0xdc4,0x6000);
+    b.writeReg(0xdfc,0x8000);
+    b.writeReg(0xdfe,0x8000);
+    b.setReverbBaseHigh(3);
+    b.writeReg(0xda2,0xfb28);
+    b.writeReg(0xdaa,0xc080);
+    b.writeReg(0xc00,0x3fff);
+    b.writeReg(0xc02,0x3fff);
+    b.writeReg(0xc04,0x1000);
+    b.writeReg(0xc08,0x000f);
+    b.writeReg(0xc0a,0x0008);
+    b.setVoiceStartHigh(0,1);
+    b.writeReg(0xc06,0x200);
+    b.writeReg(0xd98,1);
+    b.writeReg(0xd88,1);
+    std::vector<short> L(8192), R(8192);
+    b.render(L.data(),R.data(),L.size());
+    printf("ramhigh: reverb base past the area end: render returned\n");
+  }
   printf("ramhigh: %s\n",ok?"PASS":"FAIL");
   return ok?0:1;
 }

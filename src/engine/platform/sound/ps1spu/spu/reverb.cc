@@ -56,6 +56,9 @@ void PCSX::SPU::ReverbUnit::store(SPUCHAN* voice, int ns) {
 // arrive in 32-bit units, hence the * 4.
 int PCSX::SPU::ReverbUnit::wrapOffset(int offset, int extraSample) const {
     offset = offset * 4 + rvb.CurrAddr + extraSample;
+    // furnace fork: an end moved to or below the base (setReverbEnd after the base write) leaves
+    // no area to wrap in
+    if (rvb.StartAddr >= m_endAddr) return 0;
     while (offset > m_endAddr - 1) offset = rvb.StartAddr + (offset - m_endAddr);
     while (offset < rvb.StartAddr) offset = (m_endAddr - 1) - (rvb.StartAddr - offset);
     return offset;
