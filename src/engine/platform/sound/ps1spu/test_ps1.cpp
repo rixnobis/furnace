@@ -2681,6 +2681,48 @@ static int ramHighArm() {
     b.render(L.data(),R.data(),L.size());
     printf("ramhigh: reverb base past the area end: render returned\n");
   }
+  {
+    // the other order: a valid base, then the end lowered onto it, must leave the reverb off
+    // (the same output as a reverb that was never on)
+    std::vector<short> out[2];
+    int stray=0;
+    for (int k=0; k<2; k++) {
+      // the first halfwords of RAM: a disabled area must not be written through index 0
+      for (int i=0; i<4; i++) ram[i]=0;
+      PS1SPUBridge b;
+      b.useRAM(ram.data(),2*1024*1024);
+      b.writeReg(0xd84,0x3fff);
+      b.writeReg(0xd86,0x3fff);
+      b.writeReg(0xdc4,0x6000);
+      b.writeReg(0xdfc,0x8000);
+      b.writeReg(0xdfe,0x8000);
+      if (k==0) {
+        b.setReverbBaseHigh(3);
+        b.writeReg(0xda2,0xfb28);
+      }
+      b.writeReg(0xdaa,0xc080);
+      b.writeReg(0xc00,0x3fff);
+      b.writeReg(0xc02,0x3fff);
+      b.writeReg(0xc04,0x1000);
+      b.writeReg(0xc08,0x000f);
+      b.writeReg(0xc0a,0x0008);
+      b.setVoiceStartHigh(0,1);
+      b.writeReg(0xc06,0x200);
+      b.writeReg(0xd98,1);
+      b.writeReg(0xd88,1);
+      std::vector<short> L(4096), R(4096);
+      b.render(L.data(),R.data(),64);
+      b.setReverbEnd(0xfeca0*2);
+      b.render(L.data()+64,R.data()+64,L.size()-64);
+      out[k]=L;
+      if (k==0) for (int i=0; i<4; i++) if (ram[i]) stray++;
+    }
+    size_t diff=0;
+    for (size_t i=64; i<out[0].size(); i++) if (out[0][i]!=out[1][i]) diff++;
+    bool o=diff==0 && stray==0;
+    printf("ramhigh: end lowered onto a valid base: %u of %u samples differ from reverb off, %d of the first 4 RAM halfwords written: %s\n",(unsigned)diff,(unsigned)(out[0].size()-64),stray,o?"OK":"FAIL");
+    if (!o) ok=false;
+  }
   printf("ramhigh: %s\n",ok?"PASS":"FAIL");
   return ok?0:1;
 }

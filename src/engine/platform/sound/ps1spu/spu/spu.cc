@@ -899,7 +899,11 @@ void PCSX::SPU::impl::playADPCMchannel(xa_decode_t *xap) {
 // Init and exit.
 ////////////////////////////////////////////////////////////////////////
 
-void PCSX::SPU::impl::setReverbEnd(uint32_t bytes) { m_reverb.m_endAddr = (int)(bytes >> 1); }
+void PCSX::SPU::impl::setReverbEnd(uint32_t bytes) {
+    m_reverb.m_endAddr = (int)(bytes >> 1);
+    // an end at or below the base leaves no area: reverb off, as a base past the end does
+    if (m_reverb.rvb.StartAddr >= m_reverb.m_endAddr) m_reverb.rvb.StartAddr = m_reverb.rvb.CurrAddr = 0;
+}
 
 // Called first by the main emulator.
 long PCSX::SPU::impl::init(void) {
