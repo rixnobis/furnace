@@ -64,11 +64,16 @@ class PS1SPUBridge {
       bool ends;
       // its level changed at least once while counted
       bool moves;
+      // levels written to lvl[phase]: level j is the phase's sample j*stride
+      size_t kept, stride;
+      // the level of its last sample
+      unsigned short last;
     };
     // the phases of one voice's ADSR envelope, run through the same core as envelope(): attack,
     // decay and sustain held from key on at sample 0, release keyed off at full level on the
     // sample after the attack reaches it (sample 0 if it never does). each phase is counted for
-    // at most limit samples, and its first keep levels go to lvl[phase] (min(len,keep) written).
+    // at most limit samples. lvl[phase] holds up to keep levels (keep even, at least 2) spread
+    // over the whole phase: every sample while they fit, then every 2nd, 4th... (see stride).
     static void envelopePhases(unsigned short adsr1, unsigned short adsr2, size_t limit, size_t keep, unsigned short* const lvl[4], EnvPhase out[4]);
     // run one voice volume side through the core's VoiceVolume: write the fixed volume startRaw,
     // then sweepWord (the raw register values), and read the level (-0x8000..0x7FFF) at each of

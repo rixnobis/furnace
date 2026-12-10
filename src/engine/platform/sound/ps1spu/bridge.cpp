@@ -218,13 +218,24 @@ void PS1SPUBridge::envelope(unsigned short adsr1, unsigned short adsr2, size_t k
 
 void PS1SPUBridge::envelopePhases(unsigned short adsr1, unsigned short adsr2, size_t limit, size_t keep, unsigned short* const lvl[4], EnvPhase out[4]) {
   using namespace PCSX::SPU;
-  for (int p=0; p<4; p++) out[p]=EnvPhase{0,false,false,false};
+  for (int p=0; p<4; p++) out[p]=EnvPhase{0,false,false,false,0,1,0};
   auto clampLevel=[](int v)->unsigned short { return (unsigned short)std::max(0,std::min(0x7fff,v)); };
   auto record=[&](int p, unsigned short v, unsigned short& prev) {
-    if (out[p].len<keep) lvl[p][out[p].len]=v;
-    if (v!=prev) out[p].moves=true;
+    EnvPhase& o=out[p];
+    if ((o.len&(o.stride-1))==0) {
+      // (stride is a power of two) full: keep every other level and halve the rate, so the
+      // levels always span the phase
+      if (o.kept==keep) {
+        for (size_t j=0; j<keep/2; j++) lvl[p][j]=lvl[p][2*j];
+        o.kept=keep/2;
+        o.stride*=2;
+      }
+      if ((o.len&(o.stride-1))==0) lvl[p][o.kept++]=v;
+    }
+    if (v!=prev) o.moves=true;
     prev=v;
-    out[p].len++;
+    o.last=v;
+    o.len++;
   };
 
   AdsrEnvelope env;
@@ -248,6 +259,7 @@ void PS1SPUBridge::envelopePhases(unsigned short adsr1, unsigned short adsr2, si
   if (out[1].ends) {
     const unsigned short term=(adsr2&0x4000)?0:0x7fff;
     out[2].reached=true;
+    out[2].last=level;
     out[2].ends=(level==term);
     while (!out[2].ends && out[2].len<limit) {
       record(2,clampLevel(env.step(false,on,i++)),level);

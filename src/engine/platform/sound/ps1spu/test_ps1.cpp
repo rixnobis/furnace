@@ -119,12 +119,12 @@ static bool samePS1(const DivInstrument& a, const DivInstrument& b) {
 // stream over a run longer than the limit, so a phase cut at the limit is told apart from one
 // that ends there. prints the counts for furmilion's 4A0F/0008 (attack ~19 s against the graph's
 // 6 s window) and the cost of the slowest envelope.
-static int envLenOne(unsigned short a1, unsigned short a2, size_t limit, bool verbose) {
+static int envLenOne(unsigned short a1, unsigned short a2, size_t limit, size_t keep, bool verbose) {
   PS1SPUBridge::EnvPhase ph[4];
   std::vector<unsigned short> b[4];
   unsigned short* lv[4];
-  for (int p=0; p<4; p++) { b[p].resize(limit); lv[p]=b[p].data(); }
-  PS1SPUBridge::envelopePhases(a1,a2,limit,limit,lv,ph);
+  for (int p=0; p<4; p++) { b[p].resize(keep); lv[p]=b[p].data(); }
+  PS1SPUBridge::envelopePhases(a1,a2,limit,keep,lv,ph);
 
   // held, never keyed off, long enough for three phases past their limits
   std::vector<unsigned short> h(3*limit+2);
@@ -132,7 +132,12 @@ static int envLenOne(unsigned short a1, unsigned short a2, size_t limit, bool ve
   int fails=0;
   auto check=[&](const char* what, int p, bool reached, bool ends, size_t len, const unsigned short* from) {
     bool ok=ph[p].reached==reached && (!reached || (ph[p].ends==ends && ph[p].len==len));
-    if (ok && reached) ok=memcmp(lv[p],from,std::min(len,limit)*sizeof(unsigned short))==0;
+    // the kept levels are every stride-th sample of the phase, and span it
+    if (ok && reached && len>0) {
+      const PS1SPUBridge::EnvPhase& o=ph[p];
+      ok=o.kept==(len+o.stride-1)/o.stride && o.kept<=keep && o.last==from[len-1];
+      for (size_t j=0; ok && j<o.kept; j++) ok=lv[p][j]==from[j*o.stride];
+    }
     if (!ok) {
       fails++;
       printf("FAIL %.4X %.4X %s: got reached=%d ends=%d len=%zu, want reached=%d ends=%d len=%zu\n",a1,a2,what,
@@ -194,8 +199,11 @@ static int envLenArm() {
   int fails=0;
   // furmilion's instrument: the attack must run past a 6 s window, and the count over 60 s
   // must equal the count over 120 s
-  fails+=envLenOne(0x4A0F,0x0008,rate*60,true);
-  fails+=envLenOne(0x4A0F,0x0008,rate*6,true);
+  fails+=envLenOne(0x4A0F,0x0008,rate*60,rate*60,true);
+  fails+=envLenOne(0x4A0F,0x0008,rate*6,rate*6,true);
+  // and spread over the whole phase in a few levels
+  fails+=envLenOne(0x4A0F,0x0008,rate*60,512,false);
+  fails+=envLenOne(0x4A0F,0x0008,rate*60,2,false);
   {
     PS1SPUBridge::EnvPhase a[4], b[4];
     std::vector<unsigned short> x(rate*6);
@@ -211,13 +219,17 @@ static int envLenArm() {
   const unsigned short pairs[][2]={
     {0x000F,0x0000},{0x7F0F,0x1FDF},{0x00F0,0x5FC0},{0x8000,0x8000},{0x0F80,0x40FF},
     {0x3010,0xC03F},{0x0000,0x001F},{0x1F55,0x4A28},{0xFF00,0x0000},{0x0AF5,0xE5A7}};
-  for (auto& pr: pairs) fails+=envLenOne(pr[0],pr[1],rate*10,false);
+  for (auto& pr: pairs) {
+    fails+=envLenOne(pr[0],pr[1],rate*10,rate*10,false);
+    fails+=envLenOne(pr[0],pr[1],rate*10,1000,false);
+  }
   // and a spread of register pairs
   unsigned int seed=0x2784;
   for (int t=0; t<120; t++) {
     seed=seed*1103515245u+12345u; unsigned short a1=(unsigned short)(seed>>8);
     seed=seed*1103515245u+12345u; unsigned short a2=(unsigned short)(seed>>8);
-    fails+=envLenOne(a1,a2,rate*5,false);
+    fails+=envLenOne(a1,a2,rate*5,rate*5,false);
+    fails+=envLenOne(a1,a2,rate*5,256,false);
   }
   // cost of the slowest envelope (every rate frozen just short of never stepping)
   {
