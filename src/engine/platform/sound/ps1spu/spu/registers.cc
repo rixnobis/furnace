@@ -140,7 +140,7 @@ bool PCSX::SPU::impl::adpcmWalkReachedStop(EnvelopeCheckpoint& cp) {
                 const bool repeat = flags == 3 && cp.loop != EnvelopeCheckpoint::kNoLoop;
                 next = repeat ? cp.loop : EnvelopeCheckpoint::kStopped;
             }
-            if (next != EnvelopeCheckpoint::kStopped && next >= sizeof(spuMem)) next -= sizeof(spuMem);
+            if (next != EnvelopeCheckpoint::kStopped && next >= spuRamSize) next -= spuRamSize;
             cp.block = next;
             cp.left = 28;
         }
@@ -453,7 +453,7 @@ void PCSX::SPU::impl::applyRegister(uint32_t reg, uint16_t val) {
             // Sample start address.
             case 6:
                 // Brain Dead 13: align to a 16-byte boundary.
-                s_chan[ch].adpcm.setStart(spuRamBase + (uint32_t)((val << 3) & ~0xf));
+                s_chan[ch].adpcm.setStart(spuRamBase + (uint32_t)(((((uint32_t)voiceStartHigh[ch] << 16) | val) << 3) & ~0xf));
                 break;
             // Attack/Decay/Sustain/Release (ADSR).
             case 8:
@@ -503,12 +503,12 @@ void PCSX::SPU::impl::applyRegister(uint32_t reg, uint16_t val) {
             break;
 
         case H_SPUReverbAddr:
-            if (val == 0xFFFF || val <= 0x200) {
+            if (reverbBaseHigh == 0 && (val == 0xFFFF || val <= 0x200)) {
                 m_reverb.rvb.StartAddr = m_reverb.rvb.CurrAddr = 0;
             } else {
-                const long iv = (uint32_t)val << 2;
+                const long iv = (((uint32_t)reverbBaseHigh << 16) | val) << 2;
                 if (m_reverb.rvb.StartAddr != iv) {
-                    m_reverb.rvb.StartAddr = (uint32_t)val << 2;
+                    m_reverb.rvb.StartAddr = iv;
                     m_reverb.rvb.CurrAddr = m_reverb.rvb.StartAddr;
                 }
             }

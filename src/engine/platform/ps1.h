@@ -158,6 +158,14 @@ class DivPlatformPS1: public DivDispatch {
   int rvbSamplesDropped;
   // SPUCNT bits 13-8: noise clock (shift<<2 | step).
   unsigned char noiseFreq;
+  // sound RAM: the core's own 512 KB, or a block shared with other cores (the PS2 system).
+  // ramTop is one past the end of this core's reverb work area, which sits right below it;
+  // sampleTop, when not 0, is where samples must stop (below every sharing core's work area).
+  // sampleOwner, when set, is the core that places and uploads the samples; this one plays
+  // them from the same RAM.
+  unsigned short* sharedRam;
+  unsigned int ramSize, ramTop, sampleTop;
+  DivPlatformPS1* sampleOwner;
 
   friend void putDispatchChip(void*,int);
   friend void putDispatchChan(void*,int,int);
@@ -170,6 +178,7 @@ class DivPlatformPS1: public DivDispatch {
   void writeCtrl();
   void writeReverb();
   unsigned int reverbBase();
+  unsigned int samplesEnd();
   public:
     // a release (not a hard note off) as the platform saw it, with the envelope mode latched at
     // the note-on it ends. Set by the xmplayer export while it plays the song through.
@@ -248,6 +257,14 @@ class DivPlatformPS1: public DivDispatch {
     // SPU RAM byte address of the reverb work area (RAM_SIZE when reverb is off)
     unsigned int getReverbBase();
     int reverbWarnings() { return rvbWarn; }
+    // run on bytes of sound RAM at mem, shared with other cores, instead of an own 512 KB
+    // (before init). with owner set, the samples are owner's: renderSamples takes its layout.
+    void shareRAM(unsigned short* mem, unsigned int bytes, DivPlatformPS1* owner);
+    // this core's reverb work area ends at top (exclusive); samples stop at samplesTop (0: at
+    // the work area). takes effect at the next setFlags/reset and renderSamples.
+    void setRamLayout(unsigned int top, unsigned int samplesTop);
+    // bytes of work area the flags give a core (0 with reverb off)
+    static unsigned int reverbAreaSize(const DivConfig& flags);
     int reverbSamplesDropped() { return rvbSamplesDropped; }
     DivPlatformPS1();
     ~DivPlatformPS1();

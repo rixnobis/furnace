@@ -69,6 +69,8 @@ struct PS1SPUBridge::Impl {
     impl* spu = nullptr;
     // output samples handed to the caller so far
     uint64_t delivered = 0;
+    // false once useRAM handed the core an outside block
+    bool ownRam = true;
     int16_t scratch[kMaxRenderChunk * 2];
 
     // Points the core's (thread_local) g_emulator at this instance for the scope.
@@ -143,6 +145,14 @@ unsigned short PS1SPUBridge::readReg(unsigned int reg) {
 }
 
 void PS1SPUBridge::writeRAM(unsigned int addr, const unsigned char* data, size_t len) {
+    if (p->ownRam == false) {
+        // a block from useRAM: copy straight in (the transfer address stops at 512 KB)
+        if (addr >= p->spu->ramSize()) return;
+        len = std::min<size_t>(len, p->spu->ramSize() - addr) & ~(size_t)1;
+        Impl::Use use(p);
+        memcpy(p->spu->ramBase() + addr, data, len);
+        return;
+    }
     if (addr >= RAM_SIZE) return;
     len = std::min<size_t>(len, RAM_SIZE - addr) & ~(size_t)1;
     std::vector<uint16_t> words(len / 2);
@@ -151,6 +161,33 @@ void PS1SPUBridge::writeRAM(unsigned int addr, const unsigned char* data, size_t
     p->setCycleForWrites();
     p->spu->writeRegister(H_SPUaddr, (uint16_t)(addr >> 3));
     p->spu->writeDMAMem(words.data(), (int)words.size());
+}
+
+void PS1SPUBridge::useRAM(unsigned short* mem, unsigned int bytes) {
+    Impl::Use use(p);
+    p->close();
+    p->spu->useRam(mem, bytes);
+    p->spu->setReverbEnd(bytes);
+    p->ownRam = false;
+    p->spu->init();
+    p->open();
+}
+
+unsigned int PS1SPUBridge::ramSize() { return p->spu->ramSize(); }
+
+void PS1SPUBridge::setVoiceStartHigh(int ch, unsigned short hi) {
+    Impl::Use use(p);
+    p->spu->setVoiceStartHigh(ch, hi);
+}
+
+void PS1SPUBridge::setReverbBaseHigh(unsigned short hi) {
+    Impl::Use use(p);
+    p->spu->setReverbBaseHigh(hi);
+}
+
+void PS1SPUBridge::setReverbEnd(unsigned int bytes) {
+    Impl::Use use(p);
+    p->spu->setReverbEnd(bytes);
 }
 
 void PS1SPUBridge::render(short* outL, short* outR, size_t total, short* const* voices) {

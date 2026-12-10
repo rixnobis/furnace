@@ -45,6 +45,9 @@ class ReverbUnit {
 
     // Reverb work state, written directly by the register handlers.
     REVERBInfo rvb;
+    // furnace fork: one past the last sample of the work area (the top of a 512 KB RAM unless
+    // impl::setReverbEnd moves it); kept apart from rvb so reset() leaves it.
+    int m_endAddr = 0x40000;
 
     // Reverb mixing buffer (allocated/freed by the impl, which stores the pointer
     // here). One interleaved stereo pair per sample of the batch.

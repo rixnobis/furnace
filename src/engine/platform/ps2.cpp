@@ -8,6 +8,14 @@ void DivPlatformPS2::makeCoreFlags(const DivConfig& flags) {
   if (flags.getInt("customClock",0)<=0) coreFlags.set("customClock",CORE_CLOCK);
 }
 
+// both cores get the same reverb flags, so the same work area size: core 0's at the top of
+// the RAM, core 1's below it, samples (placed by core 0) below both.
+void DivPlatformPS2::layoutRam() {
+  unsigned int area=DivPlatformPS1::reverbAreaSize(coreFlags);
+  core[0].setRamLayout(RAM_SIZE,RAM_SIZE-2*area);
+  core[1].setRamLayout(RAM_SIZE-area,0);
+}
+
 void DivPlatformPS2::acquire(short** buf, size_t len) {
   if (len>tmpLen) {
     for (int i=0; i<2; i++) for (int j=0; j<2; j++) {
@@ -98,6 +106,7 @@ unsigned int DivPlatformPS2::getMaxFreq(int ch) {
 
 void DivPlatformPS2::setFlags(const DivConfig& flags) {
   makeCoreFlags(flags);
+  layoutRam();
   for (int i=0; i<2; i++) core[i].setFlags(coreFlags);
   chipClock=core[0].chipClock;
   rate=core[0].rate;
@@ -116,7 +125,7 @@ void DivPlatformPS2::poke(std::vector<DivRegWrite>& wlist) {
   for (DivRegWrite& i: wlist) poke(i.addr,i.val);
 }
 
-// both cores hold the same samples; the memory views show core 0
+// core 0 places the samples in the shared RAM (its view lists both work areas)
 const void* DivPlatformPS2::getSampleMem(int index) {
   return core[0].getSampleMem(index);
 }
@@ -148,6 +157,11 @@ void DivPlatformPS2::renderSamples(int chipID) {
 int DivPlatformPS2::init(DivEngine* p, int channels, int sugRate, const DivConfig& flags) {
   parent=p;
   makeCoreFlags(flags);
+  ram=new unsigned short[RAM_SIZE/2];
+  memset(ram,0,RAM_SIZE);
+  core[0].shareRAM(ram,RAM_SIZE,NULL);
+  core[1].shareRAM(ram,RAM_SIZE,&core[0]);
+  layoutRam();
   for (int i=0; i<2; i++) core[i].init(p,24,sugRate,coreFlags);
   chipClock=core[0].chipClock;
   rate=core[0].rate;
@@ -156,6 +170,8 @@ int DivPlatformPS2::init(DivEngine* p, int channels, int sugRate, const DivConfi
 
 void DivPlatformPS2::quit() {
   for (int i=0; i<2; i++) core[i].quit();
+  delete[] ram;
+  ram=NULL;
   for (int i=0; i<2; i++) for (int j=0; j<2; j++) {
     delete[] tmp[i][j];
     tmp[i][j]=NULL;
@@ -165,7 +181,8 @@ void DivPlatformPS2::quit() {
 
 DivPlatformPS2::DivPlatformPS2():
   DivDispatch(),
-  tmpLen(0) {
+  tmpLen(0),
+  ram(NULL) {
   for (int i=0; i<2; i++) for (int j=0; j<2; j++) tmp[i][j]=NULL;
 }
 

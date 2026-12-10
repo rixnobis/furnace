@@ -1,7 +1,7 @@
 pcsx-redux 2b1c987238efe71d796abfc2b821116143a145ea
 spu/ = src/spu: adpcm adsr dma externals gauss interface interpolation noise overlay registers reverb samplepitch spu types volume xa
 supportpsx/ = src/supportpsx: adpcm fundamental rootkey sf2 spusample stb-vorbis
-Copied verbatim at that commit. Left out: cfg debug freeze (reset() included) sdlaudio settings playbacklua (stubs/impl_stubs.cc defines the impl members from cfg/debug/freeze as no-ops, except clearScopeChunk, copied from debug.cc because bridge.cpp reads the voice scope).
+Copied verbatim at that commit, except the lines marked "furnace fork" in spu/ (interface.h, spu.cc, registers.cc, reverb.h, reverb.cc): RAM past 512 KB (impl::useRam, the high address bits, the reverb work area end), for the PS2 system's shared 2 MB. Re-apply them on a re-vendor. Left out: cfg debug freeze (reset() included) sdlaudio settings playbacklua (stubs/impl_stubs.cc defines the impl members from cfg/debug/freeze as no-ops, except clearScopeChunk, copied from debug.cc because bridge.cpp reads the voice scope).
 These files are C++20 (<span>, <bit>); Furnace is C++14, so they build per-source as C++20.
 support/ = src/support: protobuf.h typestring-wrapper.h table-generator.h md5.cc md5.h slice.h, plus typestring.hh (from third_party/, included by the first two)
 stb/ = third_party/stb at ae721c50eaf761660b4f90cc590453cdb0c2acd0: stb_vorbis.c (included by supportpsx/sf2.cc)

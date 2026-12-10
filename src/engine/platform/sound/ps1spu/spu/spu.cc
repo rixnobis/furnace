@@ -252,7 +252,7 @@ bool PCSX::SPU::impl::decodeNextBlock(int ch, SPUCHAN *voice) {
 
     // The address counter is 19 bits wide: a stream with no end flag runs off the top of
     // the 512KiB sound RAM and continues from address 0, rather than out of spuMem.
-    if (cursor != AdpcmDecoder::kStopped && cursor >= spuRamBase + sizeof(spuMem)) cursor -= sizeof(spuMem);
+    if (cursor != AdpcmDecoder::kStopped && cursor >= spuRamBase + spuRamSize) cursor -= spuRamSize;
 
     // Store the cursor for the next cycle.
     voice->adpcm.setCurr(cursor);
@@ -895,6 +895,8 @@ void PCSX::SPU::impl::playADPCMchannel(xa_decode_t *xap) {
 ////////////////////////////////////////////////////////////////////////
 // Init and exit.
 ////////////////////////////////////////////////////////////////////////
+
+void PCSX::SPU::impl::setReverbEnd(uint32_t bytes) { m_reverb.m_endAddr = (int)(bytes >> 1); }
 
 // Called first by the main emulator.
 long PCSX::SPU::impl::init(void) {

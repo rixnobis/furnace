@@ -73,6 +73,20 @@ enum class SampleSource { Adpcm, Noise };
 
 class impl final : public SPUInterface {
   public:
+    // furnace fork: RAM larger than 512 KB (see spuMem). mem must outlive the core; call
+    // init() afterwards so every pointer is rebased.
+    void useRam(uint16_t *mem, uint32_t bytes) {
+        spuMem = mem;
+        spuRamSize = bytes;
+    }
+    void setVoiceStartHigh(int ch, uint16_t hi) {
+        if (ch >= 0 && ch < 24) voiceStartHigh[ch] = hi;
+    }
+    void setReverbBaseHigh(uint16_t hi) { reverbBaseHigh = hi; }
+    // one past the last byte of the reverb work area (the top of RAM on a PS1)
+    void setReverbEnd(uint32_t bytes);
+    uint8_t *ramBase() { return spuRamBase; }
+    uint32_t ramSize() const { return spuRamSize; }
     using json = nlohmann::json;
     bool open() final;
     // SPU functions.
@@ -392,7 +406,15 @@ class impl final : public SPUInterface {
     // PSX buffer and addresses.
     uint16_t regArea[10000];
     // Note that SPU ram is a uint16_t, so total size is 512KB.
-    uint16_t spuMem[256 * 1024];
+    // furnace fork: spuMem points at the core's own 512 KB unless useRam() hands it a larger
+    // block (the PS2 system's 2 MB, shared by its two cores); spuRamSize is its size in bytes.
+    uint16_t spuMemOwn[256 * 1024];
+    uint16_t *spuMem = spuMemOwn;
+    uint32_t spuRamSize = sizeof(spuMemOwn);
+    // furnace fork: bits 16 and up of the voice start addresses and of the reverb base (in
+    // 8-byte units), for RAM past 512 KB. 0 on a PS1, so the registers behave as on hardware.
+    uint16_t voiceStartHigh[24] = {};
+    uint16_t reverbBaseHigh = 0;
     // Byte-addressable view of spuMem; the base for every sound-RAM pointer and
     // for the offset math that stores/restores those pointers (e.g. savestates).
     uint8_t *spuRamBase = nullptr;

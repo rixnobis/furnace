@@ -6,9 +6,9 @@
 #include <stddef.h>
 
 // Each instance is a self-contained core, run synchronously on the calling thread (no mixer
-// thread). One instance must not be called from two threads at once. Distinct instances must
-// not render interleaved either: the core keeps the reverb resampling FIR history in globals
-// (spu/reverb.cc), so each render() continues the history the last one left.
+// thread). One instance must not be called from two threads at once. Distinct instances may
+// render interleaved on one thread: each keeps its own reverb state, FIR histories included
+// (ReverbUnit in spu/reverb.h).
 class PS1SPUBridge {
   struct Impl;
   Impl* p;
@@ -29,9 +29,23 @@ class PS1SPUBridge {
     // ADSR phase of voice ch read off the core (0 attack, 1 decay, 2 sustain, 3 release), or -1
     // when the voice is not playing.
     int voicePhase(int ch);
-    // copy len bytes into sound RAM at addr, through the transfer address/DMA path.
-    // addr must be a multiple of 8, len a multiple of 2.
+    // copy len bytes into sound RAM at addr, through the transfer address/DMA path (or
+    // straight into the block given to useRAM, which the transfer address cannot reach past
+    // 512 KB). addr must be a multiple of 8, len a multiple of 2.
     void writeRAM(unsigned int addr, const unsigned char* data, size_t len);
+    // run on bytes of sound RAM at mem instead of the core's own 512 KB (bytes a multiple of
+    // 8, mem kept alive by the caller, which may hand the same block to several bridges).
+    // resets the core.
+    void useRAM(unsigned short* mem, unsigned int bytes);
+    // sound RAM size in bytes: RAM_SIZE unless useRAM gave another.
+    unsigned int ramSize();
+    // bits 16 and up, in 8-byte units, of what the next voice start address write (voice ch)
+    // and reverb base (mBASE) write address. 0 (the default) is a plain PS1.
+    void setVoiceStartHigh(int ch, unsigned short hi);
+    void setReverbBaseHigh(unsigned short hi);
+    // one past the last byte of the reverb work area; the area runs from mBASE to here. the top
+    // of sound RAM by default.
+    void setReverbEnd(unsigned int bytes);
     // number of voices.
     static const int VOICES=24;
     // advance the core by frames output samples (44.1 kHz) and copy them out.
