@@ -140,7 +140,7 @@ bool PCSX::SPU::impl::adpcmWalkReachedStop(EnvelopeCheckpoint& cp) {
                 const bool repeat = flags == 3 && cp.loop != EnvelopeCheckpoint::kNoLoop;
                 next = repeat ? cp.loop : EnvelopeCheckpoint::kStopped;
             }
-            if (next != EnvelopeCheckpoint::kStopped && next >= sizeof(spuMem)) next -= sizeof(spuMem);
+            if (next != EnvelopeCheckpoint::kStopped && next >= spuRamSize) next -= spuRamSize;
             cp.block = next;
             cp.left = 28;
         }
@@ -402,7 +402,14 @@ void PCSX::SPU::impl::writeRegister(uint32_t reg, uint16_t val) {
         }
     }
 
-    pushEvent(cycle, r, val);
+    // furnace fork: a voice start or reverb base write carries the high bits set when it was issued
+    uint16_t high = 0;
+    if (r >= 0x0c00 && r < 0x0d80 && (r & 0x0f) == 6) {
+        high = voiceStartHigh[(r >> 4) - 0xc0];
+    } else if (r == H_SPUReverbAddr) {
+        high = reverbBaseHigh;
+    }
+    pushEvent(cycle, r, val, high);
 }
 
 // The mixer-side half of a register write, run on the mixer thread when the write comes due
@@ -453,7 +460,7 @@ void PCSX::SPU::impl::applyRegister(uint32_t reg, uint16_t val) {
             // Sample start address.
             case 6:
                 // Brain Dead 13: align to a 16-byte boundary.
-                s_chan[ch].adpcm.setStart(spuRamBase + (uint32_t)((val << 3) & ~0xf));
+                s_chan[ch].adpcm.setStart(spuRamBase + (uint32_t)(((((uint32_t)m_applyHigh << 16) | val) << 3) & ~0xf));
                 break;
             // Attack/Decay/Sustain/Release (ADSR).
             case 8:
@@ -503,15 +510,21 @@ void PCSX::SPU::impl::applyRegister(uint32_t reg, uint16_t val) {
             break;
 
         case H_SPUReverbAddr:
-            if (val == 0xFFFF || val <= 0x200) {
+        {
+            const long iv = (((uint32_t)m_applyHigh << 16) | val) << 2;
+            // furnace fork: a base at or past the work area end (reachable only with high bits)
+            // leaves no area; it reads as reverb off like the PS1's own invalid values.
+            if (m_applyHigh == 0 && (val == 0xFFFF || val <= 0x200)) {
                 m_reverb.rvb.StartAddr = m_reverb.rvb.CurrAddr = 0;
+            } else if (iv >= m_reverb.m_endAddr) {
+                m_reverb.disable();
             } else {
-                const long iv = (uint32_t)val << 2;
                 if (m_reverb.rvb.StartAddr != iv) {
-                    m_reverb.rvb.StartAddr = (uint32_t)val << 2;
+                    m_reverb.rvb.StartAddr = iv;
                     m_reverb.rvb.CurrAddr = m_reverb.rvb.StartAddr;
                 }
             }
+        }
             break;
 
         case H_SPUirqAddr:

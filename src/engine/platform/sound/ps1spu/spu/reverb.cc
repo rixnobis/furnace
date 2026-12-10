@@ -56,8 +56,11 @@ void PCSX::SPU::ReverbUnit::store(SPUCHAN* voice, int ns) {
 // arrive in 32-bit units, hence the * 4.
 int PCSX::SPU::ReverbUnit::wrapOffset(int offset, int extraSample) const {
     offset = offset * 4 + rvb.CurrAddr + extraSample;
-    while (offset > 0x3ffff) offset = rvb.StartAddr + (offset - 0x40000);
-    while (offset < rvb.StartAddr) offset = 0x3ffff - (rvb.StartAddr - offset);
+    // furnace fork: impl::setReverbEnd turns the reverb off when the end lands at or below the
+    // base; this only keeps the loops below finite if that ever changes
+    if (rvb.StartAddr >= m_endAddr) return 0;
+    while (offset > m_endAddr - 1) offset = rvb.StartAddr + (offset - m_endAddr);
+    while (offset < rvb.StartAddr) offset = (m_endAddr - 1) - (rvb.StartAddr - offset);
     return offset;
 }
 
@@ -222,7 +225,7 @@ int PCSX::SPU::ReverbUnit::mixLeft(int ns, uint16_t* spuMem, uint16_t spuCtrl) {
         m_h22R[0] = wet;
         // Address advances once per COMPLETE 22.05kHz iteration, after both halves.
         rvb.CurrAddr++;
-        if (rvb.CurrAddr > 0x3ffff) rvb.CurrAddr = rvb.StartAddr;
+        if (rvb.CurrAddr > m_endAddr - 1) rvb.CurrAddr = rvb.StartAddr;
     }
     // Emit the even (interpolating) polyphase on this channel's own compute cycle
     // and the centre-tap passthrough on the other one, which puts the wet output one

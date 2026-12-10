@@ -2503,6 +2503,264 @@ static int ps2Arm(DivEngine& e) {
 // survived the round trip.
 // hash of every pattern in channel c of subsong 0, by order index; c=-1 is the hash of an
 // all-empty channel
+// PS2 shared 2 MB sample RAM: two 10 s fillers push a 2 kHz sample past 512 KB; it must load and
+// play at 2 kHz from either core, and with reverb on both cores (both work areas above 512 KB)
+// the samples in the shared RAM must come out untouched while both cores' reverb rings.
+static int ps2RamArm(DivEngine& e) {
+  const int srate=48000;
+  bool ok=true;
+  auto check=[&](const char* what, bool pass) {
+    printf("  %s: %s\n",what,pass?"OK":"FAIL");
+    if (!pass) ok=false;
+  };
+  int fill[2];
+  for (int k=0; k<2; k++) {
+    DivSample* f=newSample(srate*10,srate);
+    for (int i=0; i<srate*10; i++) f->data16[i]=(short)round(9000.0*sin(2.0*M_PI*(300.0+200.0*k)*i/srate));
+    fill[k]=addSample(e,f);
+  }
+  DivSample* t=newSample(srate,srate);
+  for (int i=0; i<srate; i++) t->data16[i]=(short)round(12000.0*sin(2.0*M_PI*2000.0*i/srate));
+  t->loop=true; t->loopStart=0; t->loopEnd=srate; t->loopMode=DIV_SAMPLE_LOOP_FORWARD;
+  int st=addSample(e,t);
+  int ins=addPS1Ins(e,st,false,false,false);
+  int insRvb=addPS1Ins(e,st,true,false,false);
+  (void)fill;
+  auto zcHz=[&](const std::vector<short>& v, size_t from) {
+    size_t c=0, f=0, l=0;
+    for (size_t i=from+1; i<v.size(); i++) if (v[i-1]<0 && v[i]>=0) { if (!c) f=i; l=i; c++; }
+    return c>1?(double)(c-1)*srate/(double)(l-f):0.0;
+  };
+  const size_t tickLen=srate/60;
+  auto run=[&](DivPlatformPS2& p, int ch, int in, size_t frames, size_t offAt, std::vector<short>& L) {
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,ch,in));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,ch,108));
+    L.assign(frames,0);
+    short bl[tickLen], br[tickLen];
+    short* bufs[2]={bl,br};
+    for (size_t done=0; done<frames; done+=tickLen) {
+      if (done>=offAt && done<offAt+tickLen) p.dispatch(DivCommand(DIV_CMD_NOTE_OFF,ch));
+      p.tick(true);
+      size_t n=MIN(tickLen,frames-done);
+      p.acquire(bufs,n);
+      memcpy(&L[done],bl,n*sizeof(short));
+    }
+  };
+  {
+    DivPlatformPS2 p;
+    p.init(&e,48,srate,DivConfig());
+    p.renderSamples(0);
+    size_t begin=0, end=0;
+    const DivMemoryComposition* mc=p.getMemCompo(0);
+    for (const DivMemoryEntry& m: mc->entries) if (m.type==DIV_MEMORY_SAMPLE && m.asset==st) { begin=m.begin; end=m.end; }
+    printf("ps2ram: 2 kHz sample at %06x-%06x, capacity %u, sample area ends at %u\n",(unsigned)begin,(unsigned)end,(unsigned)mc->capacity,(unsigned)p.getSampleMemCapacity(0));
+    check("the sample past 512 KB is loaded",p.isSampleLoaded(0,st) && begin>=PS1SPUBridge::RAM_SIZE);
+    check("capacity is 2 MB",mc->capacity==DivPlatformPS2::RAM_SIZE);
+    std::vector<short> L;
+    for (int ch: {0,24}) {
+      run(p,ch,ins,srate/2,srate,L);
+      double hz=zcHz(L,1024), r=rmsOf(L,1024,srate/2-1024);
+      printf("  channel %d: %.2f Hz, rms %.0f\n",ch+1,hz,r);
+      check(ch?"core 1 plays it at 2 kHz":"core 0 plays it at 2 kHz",fabs(hz-2000.0)<2.0 && r>1000.0);
+      p.reset();
+    }
+    p.quit();
+  }
+  {
+    // reverb on (preset 2): both work areas at the top, past 512 KB
+    DivConfig f;
+    f.set("reverbPreset",2);
+    DivPlatformPS2 p;
+    p.init(&e,48,srate,f);
+    p.renderSamples(0);
+    const DivMemoryComposition* mc=p.getMemCompo(0);
+    size_t rvbLo=DivPlatformPS2::RAM_SIZE, rvbN=0, smpHi=0;
+    for (const DivMemoryEntry& m: mc->entries) {
+      if (m.type==DIV_MEMORY_ECHO) { rvbLo=MIN(rvbLo,m.begin); rvbN++; printf("  %s %06x-%06x\n",m.name.c_str(),(unsigned)m.begin,(unsigned)m.end); }
+      if (m.type==DIV_MEMORY_SAMPLE) smpHi=MAX(smpHi,m.end);
+    }
+    unsigned int area=DivPlatformPS1::reverbAreaSize(f);
+    check("two work areas, the top 2x the preset's size, samples below them",rvbN==2 && rvbLo==DivPlatformPS2::RAM_SIZE-2*area && smpHi<=rvbLo && p.isSampleLoaded(0,st));
+    // each core alone (reset between): the note is off at 0.25 s; 0.75-1 s is reverb tail, and
+    // the same note with no reverb send is the control
+    std::vector<short> L0, L1, C0, C1;
+    const unsigned char* ram=(const unsigned char*)p.getSharedRam();
+    // nonzero bytes in core 0's area (the top one) and core 1's (below it)
+    auto ringing=[&](size_t& a0, size_t& a1) {
+      a0=a1=0;
+      for (size_t a=DivPlatformPS2::RAM_SIZE-area; a<DivPlatformPS2::RAM_SIZE; a++) if (ram[a]) a0++;
+      for (size_t a=DivPlatformPS2::RAM_SIZE-2*area; a<DivPlatformPS2::RAM_SIZE-area; a++) if (ram[a]) a1++;
+    };
+    size_t w00, w01, w10, w11;
+    run(p,0,insRvb,srate,srate/4,L0);
+    ringing(w00,w01);
+    p.reset();
+    run(p,24,insRvb,srate,srate/4,L1);
+    ringing(w10,w11);
+    p.reset();
+    printf("  nonzero work area bytes: core 0 note -> area 0 %u, area 1 %u; core 1 note -> area 0 %u, area 1 %u\n",(unsigned)w00,(unsigned)w01,(unsigned)w10,(unsigned)w11);
+    check("each core's reverb writes its own area only",w00>0 && w01==0 && w10==0 && w11>0);
+    run(p,0,ins,srate,srate/4,C0); p.reset();
+    run(p,24,ins,srate,srate/4,C1);
+    double t0=rmsOf(L0,srate*3/4,srate/4), t1=rmsOf(L1,srate*3/4,srate/4);
+    double c0=rmsOf(C0,srate*3/4,srate/4), c1=rmsOf(C1,srate*3/4,srate/4);
+    printf("  0.75-1 s rms: core 0 %.1f (no send %.1f), core 1 %.1f (no send %.1f)\n",t0,c0,t1,c1);
+    check("both cores' reverb rings past the dry note",t0>20.0 && t1>20.0 && c0<2.0 && c1<2.0);
+    const unsigned char* host=(const unsigned char*)p.getSampleMem(0);
+    size_t diff=0;
+    for (size_t a=0x1000; a<smpHi; a++) if (ram[a]!=host[a]) diff++;
+    printf("  samples in shared RAM vs placed: %u of %u bytes differ\n",(unsigned)diff,(unsigned)(smpHi-0x1000));
+    check("reverb left the samples alone",diff==0 && smpHi>0x1000);
+    p.quit();
+  }
+  printf("ps2ram: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
+// a start address write keeps the high bits it was issued with, even when they change again
+// before the core applies it: two looped tones at 0x81000 (1 kHz) and 0x101000 (3 kHz) in a
+// 2 MB block, start high 1, write 0x200, high 2, key on. 0x81000 must play.
+static int ramHighArm() {
+  bool ok=true;
+  std::vector<unsigned short> ram(1024*1024,0);
+  const int n=44100;
+  std::vector<short> pcm(n);
+  std::vector<unsigned char> enc(PS1SPUBridge::encodedSize(n));
+  const struct { unsigned int at; double hz; } tone[2]={{0x81000,1000.0},{0x101000,3000.0}};
+  for (int k=0; k<2; k++) {
+    for (int i=0; i<n; i++) pcm[i]=(short)round(12000.0*sin(2.0*M_PI*tone[k].hz*i/44100.0));
+    size_t len=PS1SPUBridge::encodeADPCM(pcm.data(),n,0,n,enc.data(),enc.size());
+    memcpy((unsigned char*)ram.data()+tone[k].at,enc.data(),len);
+  }
+  for (int order=0; order<2; order++) {
+    PS1SPUBridge b;
+    b.useRAM(ram.data(),2*1024*1024);
+    b.writeReg(0xc00,0x3fff);
+    b.writeReg(0xc02,0x3fff);
+    b.writeReg(0xc04,0x1000);
+    b.writeReg(0xc08,0x000f);
+    b.writeReg(0xc0a,0x0008);
+    b.setVoiceStartHigh(0,1);
+    b.writeReg(0xc06,0x200);
+    // order 0: change the high bits before the write is applied; order 1 (control): leave them
+    if (order==0) b.setVoiceStartHigh(0,2);
+    b.writeReg(0xd88,1);
+    std::vector<short> L(8192), R(8192);
+    b.render(L.data(),R.data(),L.size());
+    size_t c=0, f=0, l=0;
+    for (size_t i=1025; i<L.size(); i++) if (L[i-1]<0 && L[i]>=0) { if (!c) f=i; l=i; c++; }
+    double hz=c>1?(double)(c-1)*44100.0/(double)(l-f):0.0;
+    bool o=fabs(hz-1000.0)<5.0;
+    printf("ramhigh: high %s before the write applies: %.1f Hz (want 1000): %s\n",order?"left at 1":"changed to 2",hz,o?"OK":"FAIL");
+    if (!o) ok=false;
+  }
+  {
+    // a reverb base at or past the work area end (high bits 3, 0xfb28: 0xfeca0 samples, end at
+    // 0xfeca0) must not hang the render; it reads as reverb off
+    PS1SPUBridge b;
+    b.useRAM(ram.data(),2*1024*1024);
+    b.setReverbEnd(0xfeca0*2);
+    b.writeReg(0xd84,0x3fff);
+    b.writeReg(0xd86,0x3fff);
+    b.writeReg(0xdc4,0x6000);
+    b.writeReg(0xdfc,0x8000);
+    b.writeReg(0xdfe,0x8000);
+    b.setReverbBaseHigh(3);
+    b.writeReg(0xda2,0xfb28);
+    b.writeReg(0xdaa,0xc080);
+    b.writeReg(0xc00,0x3fff);
+    b.writeReg(0xc02,0x3fff);
+    b.writeReg(0xc04,0x1000);
+    b.writeReg(0xc08,0x000f);
+    b.writeReg(0xc0a,0x0008);
+    b.setVoiceStartHigh(0,1);
+    b.writeReg(0xc06,0x200);
+    b.writeReg(0xd98,1);
+    b.writeReg(0xd88,1);
+    std::vector<short> L(8192), R(8192);
+    b.render(L.data(),R.data(),L.size());
+    printf("ramhigh: reverb base past the area end: render returned\n");
+  }
+  {
+    // the other order: a valid base, then the end lowered onto it, must leave the reverb off
+    // (the same output as a reverb that was never on)
+    std::vector<short> out[2];
+    int stray=0;
+    for (int k=0; k<2; k++) {
+      // the first halfwords of RAM: a disabled area must not be written through index 0
+      for (int i=0; i<4; i++) ram[i]=0;
+      PS1SPUBridge b;
+      b.useRAM(ram.data(),2*1024*1024);
+      b.writeReg(0xd84,0x3fff);
+      b.writeReg(0xd86,0x3fff);
+      b.writeReg(0xdc4,0x6000);
+      b.writeReg(0xdc6,0x7fff);
+      b.writeReg(0xdfc,0x8000);
+      b.writeReg(0xdfe,0x8000);
+      if (k==0) {
+        b.setReverbBaseHigh(3);
+        b.writeReg(0xda2,0xfb28);
+      }
+      b.writeReg(0xdaa,0xc080);
+      b.writeReg(0xc00,0x3fff);
+      b.writeReg(0xc02,0x3fff);
+      b.writeReg(0xc04,0x1000);
+      b.writeReg(0xc08,0x000f);
+      b.writeReg(0xc0a,0x0008);
+      b.setVoiceStartHigh(0,1);
+      b.writeReg(0xc06,0x200);
+      b.writeReg(0xd98,1);
+      b.writeReg(0xd88,1);
+      // 4096 samples with the reverb running (k 0), then the end lowered and 4096 more
+      std::vector<short> L(4096), R(4096);
+      b.render(L.data(),R.data(),L.size());
+      if (k==0) {
+        size_t wet=0;
+        for (size_t i=0; i<R.size(); i++) if (R[i]) wet++;
+        printf("ramhigh: before the end moves, %u nonzero right samples\n",(unsigned)wet);
+      }
+      b.setReverbEnd(0xfeca0*2);
+      b.render(L.data(),R.data(),L.size());
+      L.insert(L.end(),R.begin(),R.end());
+      out[k]=L;
+      if (k==0) for (int i=0; i<4; i++) if (ram[i]) stray++;
+    }
+    size_t diff=0;
+    for (size_t i=0; i<out[0].size(); i++) if (out[0][i]!=out[1][i]) diff++;
+    bool o=diff==0 && stray==0;
+    printf("ramhigh: end lowered onto a valid base: %u of %u samples differ from reverb off, %d of the first 4 RAM halfwords written: %s\n",(unsigned)diff,(unsigned)out[0].size(),stray,o?"OK":"FAIL");
+    if (!o) ok=false;
+  }
+  {
+    // an end that is not a multiple of 8 bytes (0x2002) over a base of 0x400 (0x2000 bytes): the
+    // area is rounded to nothing and the render returns
+    PS1SPUBridge b;
+    b.useRAM(ram.data(),2*1024*1024);
+    b.writeReg(0xd84,0x3fff);
+    b.writeReg(0xd86,0x3fff);
+    b.writeReg(0xdfc,0x8000);
+    b.writeReg(0xdfe,0x8000);
+    b.writeReg(0xda2,0x400);
+    b.writeReg(0xdaa,0xc080);
+    b.writeReg(0xc00,0x3fff);
+    b.writeReg(0xc02,0x3fff);
+    b.writeReg(0xc04,0x1000);
+    b.writeReg(0xc08,0x000f);
+    b.writeReg(0xc0a,0x0008);
+    b.setVoiceStartHigh(0,1);
+    b.writeReg(0xc06,0x200);
+    b.writeReg(0xd98,1);
+    b.writeReg(0xd88,1);
+    std::vector<short> L(4096), R(4096);
+    b.render(L.data(),R.data(),64);
+    b.setReverbEnd(0x2002);
+    b.render(L.data()+64,R.data()+64,L.size()-64);
+    printf("ramhigh: end 0x2002 over base 0x2000: render returned\n");
+  }
+  printf("ramhigh: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
 static unsigned long long ps2ChanHash(DivEngine& e, int c) {
   unsigned long long h=1469598103934665603ULL;
   DivSubSong* s=e.song.subsong[0];
@@ -3295,6 +3553,8 @@ int main(int argc, char** argv) {
     return ps2SongArm(argv[2],argv[3]);
   }
   if (strcmp(mode,"ps2")==0) { DivEngine e; return ps2Arm(e); }
+  if (strcmp(mode,"ps2ram")==0) { DivEngine e; return ps2RamArm(e); }
+  if (strcmp(mode,"ramhigh")==0) return ramHighArm();
   if (strcmp(mode,"dawnotes")==0) return withLogClosed(dawNotesArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"dawedit")==0) return withLogClosed(dawEditArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"dawlen")==0) return withLogClosed(dawLenArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));

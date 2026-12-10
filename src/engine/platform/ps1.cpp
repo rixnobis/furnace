@@ -270,8 +270,33 @@ void DivPlatformPS1::reverbResolve(const DivConfig& flags, ReverbSetup& s) {
 }
 
 // the work area sits at the top of SPU RAM; samples must stay below this.
+// with shared RAM the area keeps its size (RAM_SIZE-rvbBase, as on a PS1) and ends at ramTop.
 unsigned int DivPlatformPS1::reverbBase() {
-  return (reverbPreset>0)?rvbBase:PS1SPUBridge::RAM_SIZE;
+  return (reverbPreset>0)?(ramTop-(PS1SPUBridge::RAM_SIZE-rvbBase)):ramTop;
+}
+
+// where samples must stop
+unsigned int DivPlatformPS1::samplesEnd() {
+  return sampleTop?MIN(sampleTop,reverbBase()):reverbBase();
+}
+
+unsigned int DivPlatformPS1::reverbAreaSize(const DivConfig& flags) {
+  ReverbSetup rs;
+  reverbResolve(flags,rs);
+  return (rs.preset>0)?(PS1SPUBridge::RAM_SIZE-rs.base):0;
+}
+
+void DivPlatformPS1::shareRAM(unsigned short* mem, unsigned int bytes, DivPlatformPS1* owner) {
+  sharedRam=mem;
+  ramSize=bytes;
+  ramTop=bytes;
+  sampleTop=0;
+  sampleOwner=owner;
+}
+
+void DivPlatformPS1::setRamLayout(unsigned int top, unsigned int samplesTop) {
+  ramTop=MIN(top,ramSize);
+  sampleTop=samplesTop;
 }
 
 void DivPlatformPS1::writeCtrl() {
@@ -287,9 +312,12 @@ void DivPlatformPS1::writeReverb() {
   spuWrite(PS1_EVOL_L,0);
   spuWrite(PS1_EVOL_R,0);
   if (on && !skipRegisterWrites) {
-    spu->writeRAM(reverbBase(),ps1ReverbZero,PS1SPUBridge::RAM_SIZE-reverbBase());
+    spu->writeRAM(reverbBase(),ps1ReverbZero,ramTop-reverbBase());
   }
-  spuWrite(PS1_MBASE,on?(reverbBase()>>3):0);
+  // past 512 KB (shared RAM) the base and the area's end go through the core's extra bits
+  spu->setReverbEnd(ramTop);
+  spu->setReverbBaseHigh(on?((reverbBase()>>3)>>16):0);
+  spuWrite(PS1_MBASE,on?((reverbBase()>>3)&0xffff):0);
   for (int i=0; i<32; i++) {
     spuWrite(PS1_REVERB_REGS+i*2,rvbRegs[i]);
   }
@@ -472,7 +500,8 @@ void DivPlatformPS1::tick(bool sysTick) {
       if (chan[i].keyOn) {
         int s=chan[i].sample;
         if (s>=0 && s<parent->song.sampleLen && sampleLoaded[s]) {
-          voiceWrite(i,PS1_START,sampleOff[s]>>3);
+          spu->setVoiceStartHigh(i,(sampleOff[s]>>3)>>16);
+          voiceWrite(i,PS1_START,(sampleOff[s]>>3)&0xffff);
           voiceWrite(i,PS1_ADSR1,chan[i].adsr1);
           voiceWrite(i,PS1_ADSR2,chan[i].adsr2);
           writeSpecial(i);
@@ -867,7 +896,7 @@ const void* DivPlatformPS1::getSampleMem(int index) {
 }
 
 size_t DivPlatformPS1::getSampleMemCapacity(int index) {
-  return index==0?reverbBase():0;
+  return index==0?samplesEnd():0;
 }
 
 size_t DivPlatformPS1::getSampleMemUsage(int index) {
@@ -898,7 +927,16 @@ void DivPlatformPS1::uploadSamples() {
 }
 
 void DivPlatformPS1::renderSamples(int sysID) {
-  memset(sampleMem,0,PS1SPUBridge::RAM_SIZE);
+  if (sampleOwner!=NULL) {
+    // the owner placed and uploaded them into the RAM this core shares
+    memcpy(sampleOff,sampleOwner->sampleOff,32768*sizeof(unsigned int));
+    memcpy(sampleLoaded,sampleOwner->sampleLoaded,32768*sizeof(bool));
+    sampleMemLen=sampleOwner->sampleMemLen;
+    rvbSamplesDropped=sampleOwner->rvbSamplesDropped;
+    memCompo=sampleOwner->memCompo;
+    return;
+  }
+  memset(sampleMem,0,ramSize);
   memset(sampleOff,0,32768*sizeof(unsigned int));
   memset(sampleLoaded,0,32768*sizeof(bool));
 
@@ -906,8 +944,9 @@ void DivPlatformPS1::renderSamples(int sysID) {
   memCompo.name="SPU RAM";
   memCompo.entries.push_back(DivMemoryEntry(DIV_MEMORY_RESERVED,"Capture buffers",-1,0,PS1_SAMPLE_BASE));
 
-  // the reverb work area takes the top of SPU RAM, from its (derived or edited) base.
-  const size_t memTop=reverbBase();
+  // the reverb work area takes the top of SPU RAM, from its (derived or edited) base (with
+  // shared RAM, the other cores' areas sit below it).
+  const size_t memTop=samplesEnd();
   rvbSamplesDropped=0;
   size_t memPos=PS1_SAMPLE_BASE;
   for (int i=0; i<parent->song.sampleLen && i<32768; i++) {
@@ -919,8 +958,8 @@ void DivPlatformPS1::renderSamples(int sysID) {
     if (native && (s->dataSPU==NULL || s->lengthSPU<16)) continue;
     size_t need=native?(size_t)(s->lengthSPU&~15U):PS1SPUBridge::encodedSize(s->samples);
     if (memPos+need>memTop) {
-      if (memTop<PS1SPUBridge::RAM_SIZE) {
-        logW("out of PS1 SPU memory for sample %d! (the reverb work area takes %d bytes)",i,(int)(PS1SPUBridge::RAM_SIZE-memTop));
+      if (memTop<ramTop) {
+        logW("out of PS1 SPU memory for sample %d! (the reverb work area takes %d bytes)",i,(int)(ramTop-memTop));
       } else {
         logW("out of PS1 SPU memory for sample %d!",i);
       }
@@ -946,11 +985,14 @@ void DivPlatformPS1::renderSamples(int sysID) {
     memPos+=len;
   }
   sampleMemLen=memPos;
-  if (memTop<PS1SPUBridge::RAM_SIZE) {
-    memCompo.entries.push_back(DivMemoryEntry(DIV_MEMORY_ECHO,"Reverb work area",-1,memTop,PS1SPUBridge::RAM_SIZE));
+  if (memTop<reverbBase()) {
+    memCompo.entries.push_back(DivMemoryEntry(DIV_MEMORY_ECHO,"Reverb work area (other core)",-1,memTop,reverbBase()));
   }
-  memCompo.used=sampleMemLen+(PS1SPUBridge::RAM_SIZE-memTop);
-  memCompo.capacity=PS1SPUBridge::RAM_SIZE;
+  if (reverbBase()<ramTop) {
+    memCompo.entries.push_back(DivMemoryEntry(DIV_MEMORY_ECHO,"Reverb work area",-1,reverbBase(),ramTop));
+  }
+  memCompo.used=sampleMemLen+(ramTop-memTop);
+  memCompo.capacity=ramSize;
   uploadSamples();
 }
 
@@ -963,10 +1005,11 @@ int DivPlatformPS1::init(DivEngine* p, int channels, int sugRate, const DivConfi
     isMuted[i]=false;
     oscBuf[i]=new DivDispatchOscBuffer;
   }
-  sampleMem=new unsigned char[PS1SPUBridge::RAM_SIZE];
-  memset(sampleMem,0,PS1SPUBridge::RAM_SIZE);
+  sampleMem=new unsigned char[ramSize];
+  memset(sampleMem,0,ramSize);
   sampleMemLen=0;
   spu=new PS1SPUBridge;
+  if (sharedRam!=NULL) spu->useRAM(sharedRam,ramSize);
   setFlags(flags);
   reset();
   return 24;
@@ -997,7 +1040,12 @@ DivPlatformPS1::DivPlatformPS1():
   rvbRequired(0),
   rvbWarn(0),
   rvbSamplesDropped(0),
-  noiseFreq(PS1_NOISE_DEFAULT) {
+  noiseFreq(PS1_NOISE_DEFAULT),
+  sharedRam(NULL),
+  ramSize(PS1SPUBridge::RAM_SIZE),
+  ramTop(PS1SPUBridge::RAM_SIZE),
+  sampleTop(0),
+  sampleOwner(NULL) {
   sampleOff=new unsigned int[32768];
   sampleLoaded=new bool[32768];
   memset(sampleOff,0,32768*sizeof(unsigned int));
