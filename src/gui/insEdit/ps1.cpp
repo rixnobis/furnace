@@ -33,13 +33,13 @@
 // the envelope graph, drawn the way drawFMEnv draws an FM operator: the release as a shaded
 // shape behind, the curve on top, sustain level guide lines. every level and every phase length
 // comes from the SPU core's own envelope code (PS1SPUBridge::envelopePhases), so neither can
-// disagree with playback. each phase gets a width that grows with the log of its duration, up to
-// its first 6 s; within a phase the time scale is linear. a phase still moving at the end of its
-// 6 s gets an arrow there and its full length beside it. cached per register pair.
-#define PS1_ENV_WIN_S 6
-// phases are counted this long (the slowest envelope costs ~40 ms per phase to count): past it
-// a length reads "> 1:00"
+// disagree with playback. each phase is drawn whole, in a width that grows with the log of its
+// duration; within a phase the time scale is linear. phases are counted for up to a minute (the
+// slowest envelope costs ~40 ms per phase to count): one still moving then gets an arrow at its
+// end and reads "> 1:00". cached per register pair.
 #define PS1_ENV_LIMIT_S 60
+// levels kept per phase, spread over the whole phase
+#define PS1_ENV_KEEP 4096
 struct PS1EnvGraph {
   std::vector<unsigned short> lvl[4];
   PS1SPUBridge::EnvPhase ph[4];
@@ -47,9 +47,9 @@ struct PS1EnvGraph {
 };
 
 static float ps1EnvWidth(size_t samples) {
-  // 0 ms -> 0, 6 s -> 1
+  // 0 ms -> 0, 60 s -> 1
   float ms=1000.0f*(float)samples/(float)PS1SPUBridge::RATE;
-  return MIN(1.0f,log1pf(ms/2.0f)/log1pf(3000.0f));
+  return MIN(1.0f,log1pf(ms/2.0f)/log1pf(30000.0f));
 }
 
 static String ps1EnvTime(size_t samples) {
@@ -75,22 +75,28 @@ static void drawPS1Env(unsigned short a1, unsigned short a2, const ImVec2& size,
   static unsigned short cA1=0xffff, cA2=0xffff;
   static PS1EnvGraph g;
   const size_t rate=PS1SPUBridge::RATE;
-  const size_t win=rate*PS1_ENV_WIN_S;
   if (a1!=cA1 || a2!=cA2) {
     cA1=a1; cA2=a2;
     unsigned short* lv[4];
     for (int p=0; p<4; p++) {
-      g.lvl[p].resize(win);
+      g.lvl[p].resize(PS1_ENV_KEEP);
       lv[p]=g.lvl[p].data();
     }
-    PS1SPUBridge::envelopePhases(a1,a2,rate*PS1_ENV_LIMIT_S,win,lv,g.ph);
+    PS1SPUBridge::envelopePhases(a1,a2,rate*PS1_ENV_LIMIT_S,PS1_ENV_KEEP,lv,g.ph);
     // the sustain level the decay heads for ((SL+1)*0x800, so SL 15 means no decay)
     g.slLevel=(unsigned short)MIN(0x7fff,((a1&15)+1)*0x800);
   }
   const PS1SPUBridge::EnvPhase* ph=g.ph;
-  // samples of a phase on the graph, and whether it is still moving at the end of them
-  auto shown=[&](int p)->size_t { return ph[p].reached?MIN(ph[p].len,win):0; };
-  auto cut=[&](int p)->bool { return ph[p].reached && ph[p].moves && !(ph[p].ends && ph[p].len<=win); };
+  // samples of a phase on the graph, whether it is still moving where counting stopped, and its
+  // level t (0..1) of the way through
+  auto shown=[&](int p)->size_t { return ph[p].reached?ph[p].len:0; };
+  auto cut=[&](int p)->bool { return ph[p].reached && ph[p].moves && !ph[p].ends; };
+  auto levelAt=[&](int p, double t)->unsigned short {
+    const PS1SPUBridge::EnvPhase& o=ph[p];
+    if (o.kept==0 || t>=1.0) return o.last;
+    size_t j=(size_t)(t*(double)(o.len-1))/o.stride;
+    return g.lvl[p][MIN(j,o.kept-1)];
+  };
 
   ImDrawList* dl=ImGui::GetWindowDrawList();
   ImGuiWindow* window=ImGui::GetCurrentWindow();
@@ -124,7 +130,7 @@ static void drawPS1Env(unsigned short a1, unsigned short a2, const ImVec2& size,
   float wR=MAX(1.0f,ps1EnvWidth(nR)*size.x);
   if (nR>0) {
     int cols=MAX(1,(int)wR);
-    auto rAt=[&](int x)->unsigned short { return x==0?0x7fff:g.lvl[3][(size_t)x*(nR-1)/cols]; };
+    auto rAt=[&](int x)->unsigned short { return x==0?0x7fff:levelAt(3,(double)x/cols); };
     for (int x=0; x<cols; x++) {
       float x0=rect.Min.x+wR*x/cols, x1=rect.Min.x+wR*(x+1)/cols;
       dl->AddQuadFilled(ImVec2(x0,yOf(rAt(x))),ImVec2(x1,yOf(rAt(x+1))),ImVec2(x1,rect.Max.y),ImVec2(x0,rect.Max.y),colorS);
@@ -132,7 +138,7 @@ static void drawPS1Env(unsigned short a1, unsigned short a2, const ImVec2& size,
   }
 
   // phase boundaries in x: attack, decay and sustain each get up to a third of the width; a
-  // sustain that keeps moving past its window runs to the right edge
+  // sustain still moving after a minute runs to the right edge
   float third=size.x/3.0f;
   float xA=rect.Min.x+ps1EnvWidth(shown(0))*third;
   float xD=xA+ps1EnvWidth(shown(1))*third;
@@ -152,13 +158,12 @@ static void drawPS1Env(unsigned short a1, unsigned short a2, const ImVec2& size,
   auto segment=[&](int p, float xFrom, float xTo) {
     size_t n=shown(p);
     if (n==0) return;
-    const std::vector<unsigned short>& v=g.lvl[p];
-    ImVec2 start=ImVec2(xFrom,yOf(v[0]));
+    ImVec2 start=ImVec2(xFrom,yOf(levelAt(p,0.0)));
     if (joined) addAALine(dl,prev,start,color,thick);
     prev=start;
     int cols=MAX(1,(int)(xTo-xFrom));
     for (int x=1; x<=cols; x++) {
-      ImVec2 pt=ImVec2(xFrom+(xTo-xFrom)*x/cols,yOf(v[(size_t)((double)(n-1)*x/cols)]));
+      ImVec2 pt=ImVec2(xFrom+(xTo-xFrom)*x/cols,yOf(levelAt(p,(double)x/cols)));
       addAALine(dl,prev,pt,color,thick);
       prev=pt;
     }
@@ -174,12 +179,12 @@ static void drawPS1Env(unsigned short a1, unsigned short a2, const ImVec2& size,
   if (cut(0)) markCut(0,cutA,color);
   if (cut(1)) markCut(1,cutD,color);
   if (cut(2)) markCut(2,prev,color);
-  if (cut(3)) markCut(3,ImVec2(rect.Min.x+wR,yOf(g.lvl[3][nR-1])),colorR);
+  if (cut(3)) markCut(3,ImVec2(rect.Min.x+wR,yOf(ph[3].last)),colorR);
 
   String lA=ps1EnvLength(ph[0]), lD=ps1EnvLength(ph[1]), lS=ps1EnvLength(ph[2]), lR=ps1EnvLength(ph[3]);
   if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(_("attack %s, decay %s, sustain %s, release %s\n(at 44.1 kHz; widths grow with the log of each phase's length, up to its first %d s)"),
-      lA.c_str(),lD.c_str(),lS.c_str(),lR.c_str(),PS1_ENV_WIN_S);
+    ImGui::SetTooltip(_("attack %s, decay %s, sustain %s, release %s\n(at 44.1 kHz; widths grow with the log of each phase's length)"),
+      lA.c_str(),lD.c_str(),lS.c_str(),lR.c_str());
   }
   ImGui::Text(_("A %s, D %s, S %s, R %s"),lA.c_str(),lD.c_str(),lS.c_str(),lR.c_str());
 }
