@@ -232,6 +232,9 @@ class DivPlatformPS1: public DivDispatch {
     static unsigned int reverbSize(int preset);
     // psx-spx register name (index 0..31 = 1F801DC0h..1F801DFEh); flag key is "rvb_"+name
     static const char* reverbRegName(int reg);
+    // readable label and psx-spx description of the same register
+    static const char* reverbRegLabel(int reg);
+    static const char* reverbRegDoc(int reg);
     static unsigned short reverbPresetReg(int preset, int reg);
     // whether register reg is an address (dAPF/m*/d*, 8-byte units) rather than a volume
     static bool reverbRegIsAddr(int reg);

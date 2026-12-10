@@ -3141,13 +3141,21 @@ bool FurnaceGUI::drawSysConf(int chan, int sysPos, DivSystem type, DivConfig& fl
         ImGui::SetTooltip(_("loads all reverb registers and the work area base below.\nthe reverb work area takes SPU RAM at the top, leaving less for samples.\nreverb applies to instruments with the reverb flag on."));
       }
 
-      // hex fields, two per row, in psx-spx's L/R pairs.
+      // hex fields, two per row, in psx-spx's L/R pairs. each register shows a readable
+      // label; its psx-spx name, address and description are in the tooltip.
       auto regTable=[&](const char* id, std::initializer_list<int> regs) {
-        if (ImGui::BeginTable(id,4,ImGuiTableFlags_SizingStretchSame)) {
+        if (ImGui::BeginTable(id,4,ImGuiTableFlags_SizingStretchProp)) {
+          ImGui::TableSetupColumn("##l0",ImGuiTableColumnFlags_WidthStretch,2.0f);
+          ImGui::TableSetupColumn("##v0",ImGuiTableColumnFlags_WidthStretch,1.0f);
+          ImGui::TableSetupColumn("##l1",ImGuiTableColumnFlags_WidthStretch,2.0f);
+          ImGui::TableSetupColumn("##v1",ImGuiTableColumnFlags_WidthStretch,1.0f);
           for (int i: regs) {
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(DivPlatformPS1::reverbRegName(i));
+            ImGui::TextUnformatted(DivPlatformPS1::reverbRegLabel(i));
+            if (ImGui::IsItemHovered()) {
+              ImGui::SetTooltip("%s (%.8Xh): %s",DivPlatformPS1::reverbRegName(i),0x1f801dc0+i*2,DivPlatformPS1::reverbRegDoc(i));
+            }
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
             ImGui::PushID(i);

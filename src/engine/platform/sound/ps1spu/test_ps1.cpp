@@ -23,6 +23,7 @@
 //           a keyed voice at volume 0 stays flat until its volume is raised, a voice never
 //           keyed stays flat, and the mix is the same with or without the voice output;
 //           through the platform, the playing channel's osc buffer traces, an idle one is flat
+#include <set>
 #include <array>
 #include <math.h>
 #include <stdio.h>
@@ -1254,6 +1255,23 @@ static int fxSongArm(const char* songPath) {
   printf("fxsong arm: %s\n",ok?"OK":"FAIL");
   fflush(stdout);
   _exit(ok?0:1);
+}
+
+// readable reverb register labels: 32 distinct non-empty labels and psx-spx descriptions, and
+// out-of-range indices answer "?"
+static int rvbNamesArm() {
+  bool ok=true;
+  std::set<String> seen;
+  for (int i=0; i<32; i++) {
+    const char* l=DivPlatformPS1::reverbRegLabel(i);
+    const char* d=DivPlatformPS1::reverbRegDoc(i);
+    printf("%08X %-7s %-20s %s\n",0x1f801dc0+i*2,DivPlatformPS1::reverbRegName(i),l,d);
+    if (!l[0] || !d[0] || !strcmp(l,"?") || !strcmp(d,"?") || seen.count(l)) ok=false;
+    seen.insert(l);
+  }
+  if (strcmp(DivPlatformPS1::reverbRegLabel(32),"?") || strcmp(DivPlatformPS1::reverbRegLabel(-1),"?") || strcmp(DivPlatformPS1::reverbRegDoc(32),"?")) ok=false;
+  printf("rvbnames: %d distinct labels: %s\n",(int)seen.size(),ok?"OK":"FAIL");
+  return ok?0:1;
 }
 
 // ---- channel mode hints arm ----
@@ -3283,6 +3301,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"dawmap")==0) return withLogClosed(dawMapArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"daw")==0) return withLogClosed(dawArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"fxsong")==0) return fxSongArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
+  if (strcmp(mode,"rvbnames")==0) return rvbNamesArm();
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
   if (strcmp(mode,"osc")==0) {
     DivEngine e;

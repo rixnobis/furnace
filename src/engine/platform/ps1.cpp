@@ -156,6 +156,41 @@ const char* DivPlatformPS1::reverbRegName(int reg) {
   return ps1ReverbRegNames[reg];
 }
 
+// readable labels for the same registers, from what each one does in the reverb formula
+// (psx-spx "SPU Reverb Formula"): the m* addresses are written, the d* addresses read.
+static const char* ps1ReverbRegLabels[32]={
+  "All-pass 1 delay","All-pass 2 delay","Reflection filter","Comb 1 volume",
+  "Comb 2 volume","Comb 3 volume","Comb 4 volume","Reflection volume",
+  "All-pass 1 volume","All-pass 2 volume","Same-side write L","Same-side write R",
+  "Comb 1 tap L","Comb 1 tap R","Comb 2 tap L","Comb 2 tap R",
+  "Same-side read L","Same-side read R","Cross-side write L","Cross-side write R",
+  "Comb 3 tap L","Comb 3 tap R","Comb 4 tap L","Comb 4 tap R",
+  "Cross-side read L","Cross-side read R","All-pass 1 L","All-pass 1 R",
+  "All-pass 2 L","All-pass 2 R","Input volume L","Input volume R"
+};
+
+// psx-spx's descriptions (the register table in "SPU Reverb Registers")
+static const char* ps1ReverbRegDocs[32]={
+  "Reverb APF Offset 1","Reverb APF Offset 2","Reverb Reflection Volume 1","Reverb Comb Volume 1",
+  "Reverb Comb Volume 2","Reverb Comb Volume 3","Reverb Comb Volume 4","Reverb Reflection Volume 2",
+  "Reverb APF Volume 1","Reverb APF Volume 2","Reverb Same Side Reflection Address 1 Left","Reverb Same Side Reflection Address 1 Right",
+  "Reverb Comb Address 1 Left","Reverb Comb Address 1 Right","Reverb Comb Address 2 Left","Reverb Comb Address 2 Right",
+  "Reverb Same Side Reflection Address 2 Left","Reverb Same Side Reflection Address 2 Right","Reverb Different Side Reflect Address 1 Left","Reverb Different Side Reflect Address 1 Right",
+  "Reverb Comb Address 3 Left","Reverb Comb Address 3 Right","Reverb Comb Address 4 Left","Reverb Comb Address 4 Right",
+  "Reverb Different Side Reflect Address 2 Left","Reverb Different Side Reflect Address 2 Right","Reverb APF Address 1 Left","Reverb APF Address 1 Right",
+  "Reverb APF Address 2 Left","Reverb APF Address 2 Right","Reverb Input Volume Left","Reverb Input Volume Right"
+};
+
+const char* DivPlatformPS1::reverbRegLabel(int reg) {
+  if (reg<0 || reg>=32) return "?";
+  return ps1ReverbRegLabels[reg];
+}
+
+const char* DivPlatformPS1::reverbRegDoc(int reg) {
+  if (reg<0 || reg>=32) return "?";
+  return ps1ReverbRegDocs[reg];
+}
+
 unsigned short DivPlatformPS1::reverbPresetReg(int preset, int reg) {
   if (preset<0 || preset>=REVERB_PRESETS || reg<0 || reg>=32) return 0;
   return ps1ReverbPresets[preset].regs[reg];
