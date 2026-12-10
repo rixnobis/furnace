@@ -115,6 +115,128 @@ static bool samePS1(const DivInstrument& a, const DivInstrument& b) {
   return ok;
 }
 
+// envelopePhases against plain envelope() runs: every phase length is re-counted from the level
+// stream over a run longer than the limit, so a phase cut at the limit is told apart from one
+// that ends there. prints the counts for furmilion's 4A0F/0008 (attack ~19 s against the graph's
+// 6 s window) and the cost of the slowest envelope.
+static int envLenOne(unsigned short a1, unsigned short a2, size_t limit, bool verbose) {
+  PS1SPUBridge::EnvPhase ph[4];
+  std::vector<unsigned short> b[4];
+  unsigned short* lv[4];
+  for (int p=0; p<4; p++) { b[p].resize(limit); lv[p]=b[p].data(); }
+  PS1SPUBridge::envelopePhases(a1,a2,limit,limit,lv,ph);
+
+  // held, never keyed off, long enough for three phases past their limits
+  std::vector<unsigned short> h(3*limit+2);
+  PS1SPUBridge::envelope(a1,a2,(size_t)-1,h.data(),h.size());
+  int fails=0;
+  auto check=[&](const char* what, int p, bool reached, bool ends, size_t len, const unsigned short* from) {
+    bool ok=ph[p].reached==reached && (!reached || (ph[p].ends==ends && ph[p].len==len));
+    if (ok && reached) ok=memcmp(lv[p],from,std::min(len,limit)*sizeof(unsigned short))==0;
+    if (!ok) {
+      fails++;
+      printf("FAIL %.4X %.4X %s: got reached=%d ends=%d len=%zu, want reached=%d ends=%d len=%zu\n",a1,a2,what,
+        ph[p].reached,ph[p].ends,ph[p].len,reached,ends,len);
+    }
+  };
+  // attack: up to the first full level
+  size_t i=0;
+  while (i<limit && h[i]!=0x7fff) i++;
+  bool aEnds=i<limit;
+  size_t aLen=aEnds?i+1:limit;
+  check("attack",0,true,aEnds,aLen,h.data());
+  // decay: up to the first step that lands at or under the sustain level (a step always moves it)
+  size_t dLen=0;
+  bool dEnds=false;
+  if (aEnds) {
+    size_t j=aLen;
+    while (j<aLen+limit) {
+      if (h[j]!=h[j-1] && (h[j]>>11)<=(a1&15)) { dEnds=true; break; }
+      j++;
+    }
+    dLen=dEnds?j-aLen+1:limit;
+    check("decay",1,true,dEnds,dLen,h.data()+aLen);
+  } else {
+    check("decay",1,false,false,0,NULL);
+  }
+  // sustain: up to its end level
+  if (dEnds) {
+    unsigned short term=(a2&0x4000)?0:0x7fff;
+    size_t k=aLen+dLen;
+    size_t s0=k;
+    while (k<s0+limit && h[k-1]!=term) k++;
+    bool sEnds=(h[k-1]==term);
+    check("sustain",2,true,sEnds,k-s0,h.data()+s0);
+  } else {
+    check("sustain",2,false,false,0,NULL);
+  }
+  // release: keyed off on the sample after the attack peak, from full level, up to silence
+  size_t ko=aEnds?aLen:0;
+  std::vector<unsigned short> r(ko+limit+1);
+  if (aEnds) {
+    PS1SPUBridge::envelope(a1,a2,ko,r.data(),r.size());
+    size_t m=ko;
+    while (m<ko+limit && r[m]!=0) m++;
+    bool rEnds=m<ko+limit;
+    check("release",3,true,rEnds,rEnds?m-ko+1:limit,r.data()+ko);
+  }
+  if (verbose) {
+    const char* nm[4]={"attack","decay","sustain","release"};
+    for (int p=0; p<4; p++) {
+      printf("%.4X %.4X %-7s reached=%d ends=%d moves=%d len=%zu (%.3f s)\n",a1,a2,nm[p],ph[p].reached,ph[p].ends,ph[p].moves,ph[p].len,(double)ph[p].len/PS1SPUBridge::RATE);
+    }
+  }
+  return fails;
+}
+
+static int envLenArm() {
+  const size_t rate=PS1SPUBridge::RATE;
+  int fails=0;
+  // furmilion's instrument: the attack must run past a 6 s window, and the count over 60 s
+  // must equal the count over 120 s
+  fails+=envLenOne(0x4A0F,0x0008,rate*60,true);
+  fails+=envLenOne(0x4A0F,0x0008,rate*6,true);
+  {
+    PS1SPUBridge::EnvPhase a[4], b[4];
+    std::vector<unsigned short> x(rate*6);
+    unsigned short* lv[4]={x.data(),x.data(),x.data(),x.data()};
+    PS1SPUBridge::envelopePhases(0x4A0F,0x0008,rate*60,rate*6,lv,a);
+    PS1SPUBridge::envelopePhases(0x4A0F,0x0008,rate*120,rate*6,lv,b);
+    if (!(a[0].ends && b[0].ends && a[0].len==b[0].len && a[0].len>rate*6)) {
+      printf("FAIL 4A0F attack: %zu over 60 s, %zu over 120 s\n",a[0].len,b[0].len);
+      fails++;
+    }
+  }
+  // fixed corners: frozen rates, exponential modes, sustain level 15, a release that holds
+  const unsigned short pairs[][2]={
+    {0x000F,0x0000},{0x7F0F,0x1FDF},{0x00F0,0x5FC0},{0x8000,0x8000},{0x0F80,0x40FF},
+    {0x3010,0xC03F},{0x0000,0x001F},{0x1F55,0x4A28},{0xFF00,0x0000},{0x0AF5,0xE5A7}};
+  for (auto& pr: pairs) fails+=envLenOne(pr[0],pr[1],rate*10,false);
+  // and a spread of register pairs
+  unsigned int seed=0x2784;
+  for (int t=0; t<120; t++) {
+    seed=seed*1103515245u+12345u; unsigned short a1=(unsigned short)(seed>>8);
+    seed=seed*1103515245u+12345u; unsigned short a2=(unsigned short)(seed>>8);
+    fails+=envLenOne(a1,a2,rate*5,false);
+  }
+  // cost of the slowest envelope (every rate frozen just short of never stepping)
+  {
+    PS1SPUBridge::EnvPhase ph[4];
+    std::vector<unsigned short> x(rate*6);
+    unsigned short* lv[4]={x.data(),x.data(),x.data(),x.data()};
+    for (int secs: {6,60,600}) {
+      struct timespec t0, t1;
+      clock_gettime(CLOCK_MONOTONIC,&t0);
+      PS1SPUBridge::envelopePhases(0x7E00,0x1F9E,rate*secs,rate*6,lv,ph);
+      clock_gettime(CLOCK_MONOTONIC,&t1);
+      printf("cost: limit %d s, slowest envelope: %.1f ms (attack len %zu ends=%d)\n",secs,
+        (t1.tv_sec-t0.tv_sec)*1000.0+(t1.tv_nsec-t0.tv_nsec)/1e6,ph[0].len,ph[0].ends);
+    }
+  }
+  printf("envlen: %d failures\n",fails);
+  return fails?1:0;
+}
+
 static int fmtArm() {
   bool sweepFmtOK=false;
   DivInstrument a;
@@ -2969,6 +3091,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"xmedge")==0) return xmEdgeArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"xmrel")==0) return xmRelArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
+  if (strcmp(mode,"envlen")==0) return envLenArm();
   if (strcmp(mode,"ps2song")==0) {
     if (argc<4) { printf("usage: ps1spu_test ps2song <in.fur> <out.fur>\n"); return 1; }
     return ps2SongArm(argv[2],argv[3]);

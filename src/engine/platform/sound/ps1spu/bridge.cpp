@@ -189,9 +189,8 @@ void PS1SPUBridge::render(short* outL, short* outR, size_t total, short* const* 
 
 size_t PS1SPUBridge::encodedSize(size_t len) { return ((len + 27) / 28 + 1) * 16; }
 
-void PS1SPUBridge::envelope(unsigned short adsr1, unsigned short adsr2, size_t keyOffAt, unsigned short* out, size_t frames) {
+static void setupEnvelope(PCSX::SPU::AdsrEnvelope& env, unsigned short adsr1, unsigned short adsr2) {
   using namespace PCSX::SPU;
-  AdsrEnvelope env;
   env.reset();
   // the same fields impl::decodeAdsrLow/High fill (members of impl, which owns a whole core;
   // its ADSRFlags masks are private, so the psx-spx bit layout is spelled out here)
@@ -205,10 +204,69 @@ void PS1SPUBridge::envelope(unsigned short adsr1, unsigned short adsr2, size_t k
   env.ex().get<exReleaseModeExp>().value=(adsr2&0x20)?1:0;
   env.ex().get<exReleaseRate>().value=adsr2&0x1f;
   env.keyOn();
+}
+
+void PS1SPUBridge::envelope(unsigned short adsr1, unsigned short adsr2, size_t keyOffAt, unsigned short* out, size_t frames) {
+  PCSX::SPU::AdsrEnvelope env;
+  setupEnvelope(env,adsr1,adsr2);
   bool on=true;
   for (size_t i=0; i<frames; i++) {
     int v=on?env.step(i>=keyOffAt,on,i):0;
     out[i]=(unsigned short)std::max(0,std::min(0x7fff,v));
+  }
+}
+
+void PS1SPUBridge::envelopePhases(unsigned short adsr1, unsigned short adsr2, size_t limit, size_t keep, unsigned short* const lvl[4], EnvPhase out[4]) {
+  using namespace PCSX::SPU;
+  for (int p=0; p<4; p++) out[p]=EnvPhase{0,false,false,false};
+  auto clampLevel=[](int v)->unsigned short { return (unsigned short)std::max(0,std::min(0x7fff,v)); };
+  auto record=[&](int p, unsigned short v, unsigned short& prev) {
+    if (out[p].len<keep) lvl[p][out[p].len]=v;
+    if (v!=prev) out[p].moves=true;
+    prev=v;
+    out[p].len++;
+  };
+
+  AdsrEnvelope env;
+  setupEnvelope(env,adsr1,adsr2);
+  bool on=true;
+  uint64_t i=0;
+  unsigned short level=0;
+  // attack and decay: the samples the core spends in that state
+  for (int p=0; p<2; p++) {
+    out[p].reached=true;
+    while (out[p].len<limit) {
+      record(p,clampLevel(env.step(false,on,i++)),level);
+      if (env.ex().get<exState>().value!=p) {
+        out[p].ends=true;
+        break;
+      }
+    }
+    if (!out[p].ends) break;
+  }
+  // sustain: the core stays in it until key off, so it ends at its end level
+  if (out[1].ends) {
+    const unsigned short term=(adsr2&0x4000)?0:0x7fff;
+    out[2].reached=true;
+    out[2].ends=(level==term);
+    while (!out[2].ends && out[2].len<limit) {
+      record(2,clampLevel(env.step(false,on,i++)),level);
+      out[2].ends=(level==term);
+    }
+  }
+
+  // release from full level
+  AdsrEnvelope rel;
+  setupEnvelope(rel,adsr1,adsr2);
+  rel.ex().get<exEnvelopeVol>().value=0x7fff;
+  on=true;
+  i=out[0].ends?out[0].len:0;
+  level=0x7fff;
+  out[3].reached=true;
+  // an exponential release settles at 0 without stopping the voice, so silence is the end
+  while (!out[3].ends && out[3].len<limit) {
+    record(3,clampLevel(rel.step(true,on,i++)),level);
+    out[3].ends=(!on || level==0);
   }
 }
 

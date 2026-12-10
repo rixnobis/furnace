@@ -53,6 +53,23 @@ class PS1SPUBridge {
     // run one voice's ADSR envelope through the core's own envelope code: key on at sample 0,
     // key off at sample keyOffAt (never if keyOffAt>=frames). writes frames levels 0..0x7FFF.
     static void envelope(unsigned short adsr1, unsigned short adsr2, size_t keyOffAt, unsigned short* out, size_t frames);
+    // one phase of an envelope as envelopePhases counts it.
+    struct EnvPhase {
+      // samples in the phase, up to and including the one that ends it; limit if it never ends
+      size_t len;
+      // the phase was run at all (every phase before it ended within limit)
+      bool reached;
+      // it ended within limit: attack at full level, decay at the sustain level, sustain at its
+      // end level (0 decreasing, full increasing), release at silence
+      bool ends;
+      // its level changed at least once while counted
+      bool moves;
+    };
+    // the phases of one voice's ADSR envelope, run through the same core as envelope(): attack,
+    // decay and sustain held from key on at sample 0, release keyed off at full level on the
+    // sample after the attack reaches it (sample 0 if it never does). each phase is counted for
+    // at most limit samples, and its first keep levels go to lvl[phase] (min(len,keep) written).
+    static void envelopePhases(unsigned short adsr1, unsigned short adsr2, size_t limit, size_t keep, unsigned short* const lvl[4], EnvPhase out[4]);
     // run one voice volume side through the core's VoiceVolume: write the fixed volume startRaw,
     // then sweepWord (the raw register values), and read the level (-0x8000..0x7FFF) at each of
     // n output samples; out[0] is the level at the write, out[i] after i samples.
