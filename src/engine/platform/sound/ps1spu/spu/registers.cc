@@ -402,7 +402,14 @@ void PCSX::SPU::impl::writeRegister(uint32_t reg, uint16_t val) {
         }
     }
 
-    pushEvent(cycle, r, val);
+    // furnace fork: a voice start or reverb base write carries the high bits set when it was issued
+    uint16_t high = 0;
+    if (r >= 0x0c00 && r < 0x0d80 && (r & 0x0f) == 6) {
+        high = voiceStartHigh[(r >> 4) - 0xc0];
+    } else if (r == H_SPUReverbAddr) {
+        high = reverbBaseHigh;
+    }
+    pushEvent(cycle, r, val, high);
 }
 
 // The mixer-side half of a register write, run on the mixer thread when the write comes due
@@ -453,7 +460,7 @@ void PCSX::SPU::impl::applyRegister(uint32_t reg, uint16_t val) {
             // Sample start address.
             case 6:
                 // Brain Dead 13: align to a 16-byte boundary.
-                s_chan[ch].adpcm.setStart(spuRamBase + (uint32_t)(((((uint32_t)voiceStartHigh[ch] << 16) | val) << 3) & ~0xf));
+                s_chan[ch].adpcm.setStart(spuRamBase + (uint32_t)(((((uint32_t)m_applyHigh << 16) | val) << 3) & ~0xf));
                 break;
             // Attack/Decay/Sustain/Release (ADSR).
             case 8:
@@ -503,10 +510,10 @@ void PCSX::SPU::impl::applyRegister(uint32_t reg, uint16_t val) {
             break;
 
         case H_SPUReverbAddr:
-            if (reverbBaseHigh == 0 && (val == 0xFFFF || val <= 0x200)) {
+            if (m_applyHigh == 0 && (val == 0xFFFF || val <= 0x200)) {
                 m_reverb.rvb.StartAddr = m_reverb.rvb.CurrAddr = 0;
             } else {
-                const long iv = (((uint32_t)reverbBaseHigh << 16) | val) << 2;
+                const long iv = (((uint32_t)m_applyHigh << 16) | val) << 2;
                 if (m_reverb.rvb.StartAddr != iv) {
                     m_reverb.rvb.StartAddr = iv;
                     m_reverb.rvb.CurrAddr = m_reverb.rvb.StartAddr;

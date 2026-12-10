@@ -166,6 +166,7 @@ void PS1SPUBridge::writeRAM(unsigned int addr, const unsigned char* data, size_t
 void PS1SPUBridge::useRAM(unsigned short* mem, unsigned int bytes) {
     Impl::Use use(p);
     p->close();
+    bytes &= ~15u;
     p->spu->useRam(mem, bytes);
     p->spu->setReverbEnd(bytes);
     p->ownRam = false;

@@ -531,7 +531,7 @@ void PCSX::SPU::impl::resync(uint64_t cycle) {
     if (running) SetupThread();
 }
 
-void PCSX::SPU::impl::pushEvent(uint64_t cycle, uint32_t reg, uint16_t value) {
+void PCSX::SPU::impl::pushEvent(uint64_t cycle, uint32_t reg, uint16_t value, uint16_t high) {
     const uint64_t pushed = m_eventsPushed.load(std::memory_order_relaxed);
     if (pushed - m_eventsApplied.load() >= kEventQueueSize) {
         // Full. Running the mixer up to here applies everything queued.
@@ -545,6 +545,7 @@ void PCSX::SPU::impl::pushEvent(uint64_t cycle, uint32_t reg, uint16_t value) {
     event.sample = sampleAfter(cycle);
     event.reg = reg;
     event.value = value;
+    event.high = high;
     m_eventsPushed.store(pushed + 1, std::memory_order_release);
 }
 
@@ -553,6 +554,7 @@ void PCSX::SPU::impl::drainEventsNow() {
     const uint64_t pushed = m_eventsPushed.load();
     for (; applied != pushed; applied++) {
         const auto &event = m_events[applied & (kEventQueueSize - 1)];
+        m_applyHigh = event.high;
         applyRegister(event.reg, event.value);
     }
     m_eventsApplied.store(applied);
@@ -564,6 +566,7 @@ void PCSX::SPU::impl::applyDueEvents() {
     while (applied != pushed) {
         const auto &event = m_events[applied & (kEventQueueSize - 1)];
         if (event.sample > m_mixPos) break;
+        m_applyHigh = event.high;
         applyRegister(event.reg, event.value);
         applied++;
     }

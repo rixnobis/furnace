@@ -325,6 +325,9 @@ class impl final : public SPUInterface {
         uint64_t sample;
         uint32_t reg;
         uint16_t value;
+        // furnace fork: the high address bits in effect when a voice start or reverb base write
+        // was issued (voiceStartHigh / reverbBaseHigh), applied with it
+        uint16_t high = 0;
     };
     static constexpr size_t kEventQueueSize = 16384;
     static_assert((kEventQueueSize & (kEventQueueSize - 1)) == 0);
@@ -337,7 +340,9 @@ class impl final : public SPUInterface {
     void catchUp(uint64_t cycle);
     // CPU thread. Stops the mixer, applies whatever is queued, and restarts it at `cycle`.
     void resync(uint64_t cycle);
-    void pushEvent(uint64_t cycle, uint32_t reg, uint16_t value);
+    void pushEvent(uint64_t cycle, uint32_t reg, uint16_t value, uint16_t high = 0);
+    // furnace fork: the high bits of the event applyRegister is applying
+    uint16_t m_applyHigh = 0;
     // Applies every queued write regardless of its stamp. Only with the mixer stopped.
     void drainEventsNow();
     // Mixer thread.

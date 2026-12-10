@@ -33,14 +33,15 @@ class PS1SPUBridge {
     // straight into the block given to useRAM, which the transfer address cannot reach past
     // 512 KB). addr must be a multiple of 8, len a multiple of 2.
     void writeRAM(unsigned int addr, const unsigned char* data, size_t len);
-    // run on bytes of sound RAM at mem instead of the core's own 512 KB (bytes a multiple of
-    // 8, mem kept alive by the caller, which may hand the same block to several bridges).
-    // resets the core.
+    // run on bytes of sound RAM at mem instead of the core's own 512 KB (bytes is rounded down
+    // to whole 16-byte ADPCM blocks; mem kept alive by the caller, which may hand the same block
+    // to several bridges). resets the core.
     void useRAM(unsigned short* mem, unsigned int bytes);
     // sound RAM size in bytes: RAM_SIZE unless useRAM gave another.
     unsigned int ramSize();
-    // bits 16 and up, in 8-byte units, of what the next voice start address write (voice ch)
-    // and reverb base (mBASE) write address. 0 (the default) is a plain PS1.
+    // bits 16 and up, in 8-byte units, of the voice start address (voice ch) and reverb base
+    // (mBASE) writes issued after this call; each write keeps the bits it was issued with.
+    // 0 (the default) is a plain PS1.
     void setVoiceStartHigh(int ch, unsigned short hi);
     void setReverbBaseHigh(unsigned short hi);
     // one past the last byte of the reverb work area; the area runs from mBASE to here. the top

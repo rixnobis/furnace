@@ -2617,6 +2617,47 @@ static int ps2RamArm(DivEngine& e) {
   return ok?0:1;
 }
 
+// a start address write keeps the high bits it was issued with, even when they change again
+// before the core applies it: two looped tones at 0x81000 (1 kHz) and 0x101000 (3 kHz) in a
+// 2 MB block, start high 1, write 0x200, high 2, key on. 0x81000 must play.
+static int ramHighArm() {
+  bool ok=true;
+  std::vector<unsigned short> ram(1024*1024,0);
+  const int n=44100;
+  std::vector<short> pcm(n);
+  std::vector<unsigned char> enc(PS1SPUBridge::encodedSize(n));
+  const struct { unsigned int at; double hz; } tone[2]={{0x81000,1000.0},{0x101000,3000.0}};
+  for (int k=0; k<2; k++) {
+    for (int i=0; i<n; i++) pcm[i]=(short)round(12000.0*sin(2.0*M_PI*tone[k].hz*i/44100.0));
+    size_t len=PS1SPUBridge::encodeADPCM(pcm.data(),n,0,n,enc.data(),enc.size());
+    memcpy((unsigned char*)ram.data()+tone[k].at,enc.data(),len);
+  }
+  for (int order=0; order<2; order++) {
+    PS1SPUBridge b;
+    b.useRAM(ram.data(),2*1024*1024);
+    b.writeReg(0xc00,0x3fff);
+    b.writeReg(0xc02,0x3fff);
+    b.writeReg(0xc04,0x1000);
+    b.writeReg(0xc08,0x000f);
+    b.writeReg(0xc0a,0x0008);
+    b.setVoiceStartHigh(0,1);
+    b.writeReg(0xc06,0x200);
+    // order 0: change the high bits before the write is applied; order 1 (control): leave them
+    if (order==0) b.setVoiceStartHigh(0,2);
+    b.writeReg(0xd88,1);
+    std::vector<short> L(8192), R(8192);
+    b.render(L.data(),R.data(),L.size());
+    size_t c=0, f=0, l=0;
+    for (size_t i=1025; i<L.size(); i++) if (L[i-1]<0 && L[i]>=0) { if (!c) f=i; l=i; c++; }
+    double hz=c>1?(double)(c-1)*44100.0/(double)(l-f):0.0;
+    bool o=fabs(hz-1000.0)<5.0;
+    printf("ramhigh: high %s before the write applies: %.1f Hz (want 1000): %s\n",order?"left at 1":"changed to 2",hz,o?"OK":"FAIL");
+    if (!o) ok=false;
+  }
+  printf("ramhigh: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
 static unsigned long long ps2ChanHash(DivEngine& e, int c) {
   unsigned long long h=1469598103934665603ULL;
   DivSubSong* s=e.song.subsong[0];
@@ -3410,6 +3451,7 @@ int main(int argc, char** argv) {
   }
   if (strcmp(mode,"ps2")==0) { DivEngine e; return ps2Arm(e); }
   if (strcmp(mode,"ps2ram")==0) { DivEngine e; return ps2RamArm(e); }
+  if (strcmp(mode,"ramhigh")==0) return ramHighArm();
   if (strcmp(mode,"dawnotes")==0) return withLogClosed(dawNotesArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"dawedit")==0) return withLogClosed(dawEditArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"dawlen")==0) return withLogClosed(dawLenArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
