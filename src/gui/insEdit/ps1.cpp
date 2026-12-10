@@ -31,17 +31,18 @@
   }
 
 // the envelope graph, drawn the way drawFMEnv draws an FM operator: the release as a shaded
-// shape behind, the curve on top, sustain level guide lines. the curve itself is run through
-// the SPU core's own envelope code, so its shape cannot disagree with playback. each phase gets
-// a width that grows with the log of its duration, so a 1 ms attack and a 5 s sustain are both
-// readable; within a phase the time scale is linear. cached per register pair.
+// shape behind, the curve on top, sustain level guide lines. every level and every phase length
+// comes from the SPU core's own envelope code (PS1SPUBridge::envelopePhases), so neither can
+// disagree with playback. each phase gets a width that grows with the log of its duration, up to
+// its first 6 s; within a phase the time scale is linear. a phase still moving at the end of its
+// 6 s gets an arrow there and its full length beside it. cached per register pair.
+#define PS1_ENV_WIN_S 6
+// phases are counted this long (the slowest envelope costs ~40 ms per phase to count): past it
+// a length reads "> 1:00"
+#define PS1_ENV_LIMIT_S 60
 struct PS1EnvGraph {
-  std::vector<unsigned short> held, rel;
-  size_t aEnd, dEnd, sEnd;
-  // sMoving: still changing at the end of its 6 s window; rState: 0 reaches silence,
-  // 1 still falling after 6 s, 2 never moves
-  bool sMoving;
-  int rState;
+  std::vector<unsigned short> lvl[4];
+  PS1SPUBridge::EnvPhase ph[4];
   unsigned short slLevel;
 };
 
@@ -51,62 +52,45 @@ static float ps1EnvWidth(size_t samples) {
   return MIN(1.0f,log1pf(ms/2.0f)/log1pf(3000.0f));
 }
 
+static String ps1EnvTime(size_t samples) {
+  float s=(float)samples/(float)PS1SPUBridge::RATE;
+  if (s<0.001f) return fmt::sprintf(_("%.2f ms"),s*1000.0f);
+  if (s<0.01f) return fmt::sprintf(_("%.1f ms"),s*1000.0f);
+  if (s<1.0f) return fmt::sprintf(_("%.0f ms"),s*1000.0f);
+  if (s<60.0f) return fmt::sprintf(_("%.2f s"),s);
+  int t=(int)s;
+  return fmt::sprintf("%d:%.2d",t/60,t%60);
+}
+
+// a phase's length as printed: its time, "> limit" if still moving when counting stopped,
+// "holds" if it never moves, "-" if an earlier phase never ended
+static String ps1EnvLength(const PS1SPUBridge::EnvPhase& p) {
+  if (!p.reached) return "-";
+  if (p.ends) return ps1EnvTime(p.len);
+  if (!p.moves) return _("holds");
+  return String("> ")+ps1EnvTime(p.len);
+}
+
 static void drawPS1Env(unsigned short a1, unsigned short a2, const ImVec2& size, ImU32 color, ImU32 colorR, ImU32 colorS, float thick) {
   static unsigned short cA1=0xffff, cA2=0xffff;
   static PS1EnvGraph g;
   const size_t rate=PS1SPUBridge::RATE;
+  const size_t win=rate*PS1_ENV_WIN_S;
   if (a1!=cA1 || a2!=cA2) {
     cA1=a1; cA2=a2;
-    // each phase is watched for up to 6 s of its own, so a slow attack does not eat the
-    // decay's window: run the held envelope once per phase, each run 6 s past the last end
-    const size_t win=rate*6;
-    g.held.resize(win);
-    PS1SPUBridge::envelope(a1,a2,g.held.size(),g.held.data(),g.held.size());
-    g.aEnd=0;
-    while (g.aEnd<g.held.size() && g.held[g.aEnd]<0x7fff) g.aEnd++;
+    unsigned short* lv[4];
+    for (int p=0; p<4; p++) {
+      g.lvl[p].resize(win);
+      lv[p]=g.lvl[p].data();
+    }
+    PS1SPUBridge::envelopePhases(a1,a2,rate*PS1_ENV_LIMIT_S,win,lv,g.ph);
     // the sustain level the decay heads for ((SL+1)*0x800, so SL 15 means no decay)
     g.slLevel=(unsigned short)MIN(0x7fff,((a1&15)+1)*0x800);
-    g.held.resize(g.aEnd+win);
-    PS1SPUBridge::envelope(a1,a2,g.held.size(),g.held.data(),g.held.size());
-    g.dEnd=g.aEnd;
-    while (g.dEnd<g.held.size() && g.held[g.dEnd]>g.slLevel) g.dEnd++;
-    g.held.resize(MIN(g.dEnd,g.aEnd+win)+win);
-    PS1SPUBridge::envelope(a1,a2,g.held.size(),g.held.data(),g.held.size());
-    size_t n=g.held.size();
-    size_t sFrom=MIN(g.dEnd,n-1);
-    // the sustain ends at its terminal level (0 decreasing, full increasing). a level that
-    // never changes holds; one still short of its terminal level after 6 s keeps moving (a
-    // slow linear rate can sit on one value for hundreds of samples)
-    unsigned short term=(a2&0x4000)?0:0x7fff;
-    g.sEnd=sFrom;
-    while (g.sEnd<n && g.held[g.sEnd]!=term) g.sEnd++;
-    bool sChanges=false;
-    for (size_t i=sFrom+1; i<n; i++) {
-      if (g.held[i]!=g.held[sFrom]) { sChanges=true; break; }
-    }
-    if (g.sEnd>=n) {
-      g.sMoving=sChanges;
-      g.sEnd=sChanges?n-1:sFrom;
-    } else {
-      g.sMoving=false;
-    }
-    // release from full level: key off on the sample after the attack peak, so the peak step
-    // runs and the release starts from it
-    size_t pk=MIN(g.aEnd,n-1);
-    std::vector<unsigned short> r(pk+1+win);
-    PS1SPUBridge::envelope(a1,a2,pk+1,r.data(),r.size());
-    size_t rEnd=pk;
-    while (rEnd<r.size() && r[rEnd]>0) rEnd++;
-    if (rEnd<r.size()) {
-      g.rState=0;
-    } else {
-      g.rState=2;
-      for (size_t i=pk+1; i<r.size(); i++) {
-        if (r[i]!=r[pk]) { g.rState=1; break; }
-      }
-    }
-    g.rel.assign(r.begin()+pk,r.begin()+MIN(r.size(),rEnd+1));
   }
+  const PS1SPUBridge::EnvPhase* ph=g.ph;
+  // samples of a phase on the graph, and whether it is still moving at the end of them
+  auto shown=[&](int p)->size_t { return ph[p].reached?MIN(ph[p].len,win):0; };
+  auto cut=[&](int p)->bool { return ph[p].reached && ph[p].moves && !(ph[p].ends && ph[p].len<=win); };
 
   ImDrawList* dl=ImGui::GetWindowDrawList();
   ImGuiWindow* window=ImGui::GetCurrentWindow();
@@ -120,58 +104,84 @@ static void drawPS1Env(unsigned short a1, unsigned short a2, const ImVec2& size,
   auto yOf=[&](unsigned short v)->float {
     return rect.Max.y-(size.y-1.0f)*(float)v/32767.0f;
   };
+  // the mark at the end of a phase cut short: an arrow pointing on in time, and the phase's full
+  // length beside it, inside the frame
+  auto markCut=[&](int p, ImVec2 at, ImU32 c) {
+    float a=4.0f*thick;
+    at.x=MIN(at.x,rect.Max.x-a*0.5f);
+    dl->AddTriangleFilled(ImVec2(at.x-a,at.y-a),ImVec2(at.x-a,at.y+a),ImVec2(at.x+a*0.5f,at.y),c);
+    String t=ps1EnvLength(ph[p]);
+    ImVec2 ts=ImGui::CalcTextSize(t.c_str());
+    ImVec2 tp=ImVec2(at.x-a-2.0f*thick-ts.x,at.y-a-ts.y);
+    if (tp.y<rect.Min.y) tp.y=at.y+a;
+    if (tp.x<rect.Min.x) tp.x=rect.Min.x+2.0f*thick;
+    if (tp.y+ts.y>rect.Max.y) tp.y=rect.Max.y-ts.y;
+    dl->AddText(tp,c,t.c_str());
+  };
 
-  // release: shaded, from full level at the left edge to silence, behind everything
-  float wR=MAX(1.0f,ps1EnvWidth(g.rel.size())*size.x);
-  if (!g.rel.empty()) {
+  // release: shaded, from full level at the left edge, behind everything
+  size_t nR=shown(3);
+  float wR=MAX(1.0f,ps1EnvWidth(nR)*size.x);
+  if (nR>0) {
     int cols=MAX(1,(int)wR);
+    auto rAt=[&](int x)->unsigned short { return x==0?0x7fff:g.lvl[3][(size_t)x*(nR-1)/cols]; };
     for (int x=0; x<cols; x++) {
-      size_t i0=(size_t)x*(g.rel.size()-1)/cols, i1=(size_t)(x+1)*(g.rel.size()-1)/cols;
       float x0=rect.Min.x+wR*x/cols, x1=rect.Min.x+wR*(x+1)/cols;
-      dl->AddQuadFilled(ImVec2(x0,yOf(g.rel[i0])),ImVec2(x1,yOf(g.rel[i1])),ImVec2(x1,rect.Max.y),ImVec2(x0,rect.Max.y),colorS);
+      dl->AddQuadFilled(ImVec2(x0,yOf(rAt(x))),ImVec2(x1,yOf(rAt(x+1))),ImVec2(x1,rect.Max.y),ImVec2(x0,rect.Max.y),colorS);
     }
   }
 
-  // phase boundaries in x: attack, decay and sustain each get up to a third of the width
+  // phase boundaries in x: attack, decay and sustain each get up to a third of the width; a
+  // sustain that keeps moving past its window runs to the right edge
   float third=size.x/3.0f;
-  float xA=rect.Min.x+ps1EnvWidth(g.aEnd)*third;
-  float xD=xA+ps1EnvWidth(g.dEnd-MIN(g.dEnd,g.aEnd))*third;
-  float xS=g.sMoving?rect.Max.x:(xD+ps1EnvWidth(g.sEnd-MIN(g.sEnd,g.dEnd))*third);
+  float xA=rect.Min.x+ps1EnvWidth(shown(0))*third;
+  float xD=xA+ps1EnvWidth(shown(1))*third;
+  float xS=cut(2)?rect.Max.x:(xD+ps1EnvWidth(shown(2))*third);
 
   // sustain level guides, where a decay to the sustain level exists
-  if (g.dEnd>g.aEnd && g.dEnd<g.held.size()) {
+  if (ph[1].reached && ph[1].ends) {
     float ySL=yOf(g.slLevel);
     addAALine(dl,ImVec2(xD,ySL),ImVec2(rect.Max.x,ySL),colorR);
     addAALine(dl,ImVec2(xD,ySL),ImVec2(xD,rect.Max.y),colorR);
   }
 
-  // the curve, segment by segment, linear in time inside each segment
-  ImVec2 prev=ImVec2(rect.Min.x,yOf(g.held.empty()?0:g.held[0]));
-  auto segment=[&](size_t from, size_t to, float xFrom, float xTo) {
-    if (to<=from || xTo<=xFrom) return;
+  // the curve, phase by phase, linear in time inside each phase. after a cut phase the next one
+  // starts where it really starts, not joined to the cut
+  ImVec2 prev=ImVec2(rect.Min.x,yOf(0));
+  bool joined=true;
+  auto segment=[&](int p, float xFrom, float xTo) {
+    size_t n=shown(p);
+    if (n==0) return;
+    const std::vector<unsigned short>& v=g.lvl[p];
+    ImVec2 start=ImVec2(xFrom,yOf(v[0]));
+    if (joined) addAALine(dl,prev,start,color,thick);
+    prev=start;
     int cols=MAX(1,(int)(xTo-xFrom));
     for (int x=1; x<=cols; x++) {
-      size_t i=from+(size_t)((double)(to-from)*x/cols);
-      if (i>=g.held.size()) i=g.held.size()-1;
-      ImVec2 pt=ImVec2(xFrom+(xTo-xFrom)*x/cols,yOf(g.held[i]));
+      ImVec2 pt=ImVec2(xFrom+(xTo-xFrom)*x/cols,yOf(v[(size_t)((double)(n-1)*x/cols)]));
       addAALine(dl,prev,pt,color,thick);
       prev=pt;
     }
+    joined=!cut(p);
   };
-  size_t n=g.held.size();
-  segment(0,MIN(g.aEnd,n-1),rect.Min.x,xA);
-  segment(MIN(g.aEnd,n-1),MIN(g.dEnd,n-1),xA,xD);
-  segment(MIN(g.dEnd,n-1),MIN(g.sEnd,n-1),xD,xS);
-  // settled: the level holds to the right edge
-  if (!g.sMoving && xS<rect.Max.x) addAALine(dl,prev,ImVec2(rect.Max.x,prev.y),color,thick);
+  segment(0,rect.Min.x,xA);
+  ImVec2 cutA=prev;
+  segment(1,xA,xD);
+  ImVec2 cutD=prev;
+  segment(2,xD,xS);
+  // settled or holding: the level carries on to the right edge
+  if (ph[2].reached && !cut(2) && xS<rect.Max.x) addAALine(dl,prev,ImVec2(rect.Max.x,prev.y),color,thick);
+  if (cut(0)) markCut(0,cutA,color);
+  if (cut(1)) markCut(1,cutD,color);
+  if (cut(2)) markCut(2,prev,color);
+  if (cut(3)) markCut(3,ImVec2(rect.Min.x+wR,yOf(g.lvl[3][nR-1])),colorR);
 
+  String lA=ps1EnvLength(ph[0]), lD=ps1EnvLength(ph[1]), lS=ps1EnvLength(ph[2]), lR=ps1EnvLength(ph[3]);
   if (ImGui::IsItemHovered()) {
-    auto ms=[&](size_t samples)->float { return 1000.0f*(float)samples/(float)rate; };
-    String sus=g.sMoving?String(_("still moving after 6 s")):(g.sEnd==MIN(g.dEnd,n-1) && g.held[g.sEnd]!=((a2&0x4000)?0:0x7fff))?String(_("holds")):fmt::sprintf(_("%.0f ms"),ms(g.sEnd-MIN(g.sEnd,g.dEnd)));
-    String rls=(g.rState==2)?String(_("holds")):(g.rState==1)?String(_("still falling after 6 s")):fmt::sprintf(_("%.1f ms"),ms(g.rel.size()?g.rel.size()-1:0));
-    ImGui::SetTooltip(_("attack %.1f ms, decay %.0f ms, sustain %s, release %s\n(at 44.1 kHz; widths grow with the log of each phase's length)"),
-      ms(MIN(g.aEnd,n)),ms(g.dEnd-MIN(g.dEnd,g.aEnd)),sus.c_str(),rls.c_str());
+    ImGui::SetTooltip(_("attack %s, decay %s, sustain %s, release %s\n(at 44.1 kHz; widths grow with the log of each phase's length, up to its first %d s)"),
+      lA.c_str(),lD.c_str(),lS.c_str(),lR.c_str(),PS1_ENV_WIN_S);
   }
+  ImGui::Text(_("A %s, D %s, S %s, R %s"),lA.c_str(),lD.c_str(),lS.c_str(),lR.c_str());
 }
 
 // the volume sweep curve of one side, run through the SPU core's voice volume code: the fixed
