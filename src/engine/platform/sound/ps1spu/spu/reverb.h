@@ -55,6 +55,12 @@ class ReverbUnit {
 
     // Zero the reverb work state (was memset(&rvb, 0, sizeof(REVERBInfo))).
     void reset();
+    // furnace fork: turn the reverb off (base 0) and clear the FIR histories, so neither output
+    // side keeps emitting a frozen tail
+    void disable() {
+        rvb.StartAddr = rvb.CurrAddr = 0;
+        resetFilterState();
+    }
 
     // Per-voice reverb arm on key-on (was impl::StartREVERB).
     void start(SPUCHAN *voice, uint16_t spuCtrl);

@@ -2694,6 +2694,7 @@ static int ramHighArm() {
       b.writeReg(0xd84,0x3fff);
       b.writeReg(0xd86,0x3fff);
       b.writeReg(0xdc4,0x6000);
+      b.writeReg(0xdc6,0x7fff);
       b.writeReg(0xdfc,0x8000);
       b.writeReg(0xdfe,0x8000);
       if (k==0) {
@@ -2710,18 +2711,51 @@ static int ramHighArm() {
       b.writeReg(0xc06,0x200);
       b.writeReg(0xd98,1);
       b.writeReg(0xd88,1);
+      // 4096 samples with the reverb running (k 0), then the end lowered and 4096 more
       std::vector<short> L(4096), R(4096);
-      b.render(L.data(),R.data(),64);
+      b.render(L.data(),R.data(),L.size());
+      if (k==0) {
+        size_t wet=0;
+        for (size_t i=0; i<R.size(); i++) if (R[i]) wet++;
+        printf("ramhigh: before the end moves, %u nonzero right samples\n",(unsigned)wet);
+      }
       b.setReverbEnd(0xfeca0*2);
-      b.render(L.data()+64,R.data()+64,L.size()-64);
+      b.render(L.data(),R.data(),L.size());
+      L.insert(L.end(),R.begin(),R.end());
       out[k]=L;
       if (k==0) for (int i=0; i<4; i++) if (ram[i]) stray++;
     }
     size_t diff=0;
-    for (size_t i=64; i<out[0].size(); i++) if (out[0][i]!=out[1][i]) diff++;
+    for (size_t i=0; i<out[0].size(); i++) if (out[0][i]!=out[1][i]) diff++;
     bool o=diff==0 && stray==0;
-    printf("ramhigh: end lowered onto a valid base: %u of %u samples differ from reverb off, %d of the first 4 RAM halfwords written: %s\n",(unsigned)diff,(unsigned)(out[0].size()-64),stray,o?"OK":"FAIL");
+    printf("ramhigh: end lowered onto a valid base: %u of %u samples differ from reverb off, %d of the first 4 RAM halfwords written: %s\n",(unsigned)diff,(unsigned)out[0].size(),stray,o?"OK":"FAIL");
     if (!o) ok=false;
+  }
+  {
+    // an end that is not a multiple of 8 bytes (0x2002) over a base of 0x400 (0x2000 bytes): the
+    // area is rounded to nothing and the render returns
+    PS1SPUBridge b;
+    b.useRAM(ram.data(),2*1024*1024);
+    b.writeReg(0xd84,0x3fff);
+    b.writeReg(0xd86,0x3fff);
+    b.writeReg(0xdfc,0x8000);
+    b.writeReg(0xdfe,0x8000);
+    b.writeReg(0xda2,0x400);
+    b.writeReg(0xdaa,0xc080);
+    b.writeReg(0xc00,0x3fff);
+    b.writeReg(0xc02,0x3fff);
+    b.writeReg(0xc04,0x1000);
+    b.writeReg(0xc08,0x000f);
+    b.writeReg(0xc0a,0x0008);
+    b.setVoiceStartHigh(0,1);
+    b.writeReg(0xc06,0x200);
+    b.writeReg(0xd98,1);
+    b.writeReg(0xd88,1);
+    std::vector<short> L(4096), R(4096);
+    b.render(L.data(),R.data(),64);
+    b.setReverbEnd(0x2002);
+    b.render(L.data()+64,R.data()+64,L.size()-64);
+    printf("ramhigh: end 0x2002 over base 0x2000: render returned\n");
   }
   printf("ramhigh: %s\n",ok?"PASS":"FAIL");
   return ok?0:1;

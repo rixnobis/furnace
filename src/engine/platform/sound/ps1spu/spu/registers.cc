@@ -514,8 +514,10 @@ void PCSX::SPU::impl::applyRegister(uint32_t reg, uint16_t val) {
             const long iv = (((uint32_t)m_applyHigh << 16) | val) << 2;
             // furnace fork: a base at or past the work area end (reachable only with high bits)
             // leaves no area; it reads as reverb off like the PS1's own invalid values.
-            if ((m_applyHigh == 0 && (val == 0xFFFF || val <= 0x200)) || iv >= m_reverb.m_endAddr) {
+            if (m_applyHigh == 0 && (val == 0xFFFF || val <= 0x200)) {
                 m_reverb.rvb.StartAddr = m_reverb.rvb.CurrAddr = 0;
+            } else if (iv >= m_reverb.m_endAddr) {
+                m_reverb.disable();
             } else {
                 if (m_reverb.rvb.StartAddr != iv) {
                     m_reverb.rvb.StartAddr = iv;
