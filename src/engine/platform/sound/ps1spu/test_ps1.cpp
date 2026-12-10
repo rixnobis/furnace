@@ -1266,7 +1266,7 @@ static int rvbNamesArm() {
     const char* l=DivPlatformPS1::reverbRegLabel(i);
     const char* d=DivPlatformPS1::reverbRegDoc(i);
     printf("%08X %-7s %-20s %s\n",0x1f801dc0+i*2,DivPlatformPS1::reverbRegName(i),l,d);
-    if (!l[0] || !d[0] || !strcmp(l,"?") || seen.count(l)) ok=false;
+    if (!l[0] || !d[0] || !strcmp(l,"?") || !strcmp(d,"?") || seen.count(l)) ok=false;
     seen.insert(l);
   }
   if (strcmp(DivPlatformPS1::reverbRegLabel(32),"?") || strcmp(DivPlatformPS1::reverbRegLabel(-1),"?") || strcmp(DivPlatformPS1::reverbRegDoc(32),"?")) ok=false;
