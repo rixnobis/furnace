@@ -1174,6 +1174,30 @@ static int fxToggleArm(DivEngine& e) {
     check(p,3,0,1,0,"  tick 2 (macro step 2)");
     p.quit();
   }
+  {
+    // a seek: the replay runs with register writes skipped, then forceIns. the effects set
+    // during it (and 1Dxx) must reach the registers when playback resumes.
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    p.setSkipRegisterWrites(true);
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,3,insPlain));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,108));
+    p.dispatch(DivCommand(DIV_CMD_STD_NOISE_MODE,3,1));
+    p.dispatch(DivCommand(DIV_CMD_SNES_ECHO,3,1));
+    p.dispatch(DivCommand(DIV_CMD_SNES_PITCH_MOD,3,1));
+    p.dispatch(DivCommand(DIV_CMD_STD_NOISE_FREQ,3,0x2a));
+    step(p);
+    p.setSkipRegisterWrites(false);
+    p.forceIns();
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,96));
+    step(p);
+    check(p,3,1,1,1,"after a seek that set 11/12/13");
+    bool nc=noiseClock(p)==0x2a;
+    printf("  noise clock after the seek %02x (want 2a): %s\n",noiseClock(p),nc?"OK":"FAIL");
+    if (!nc) ok=false;
+    p.quit();
+  }
   printf("fxtoggle arm: %s\n",ok?"OK":"FAIL");
   return ok?0:1;
 }

@@ -615,6 +615,22 @@ void DivPlatformPS1::forceIns() {
     chan[i].volumeChanged=true;
     chan[i].freqChanged=true;
   }
+  // after a seek (register writes were skipped) the cached NON/EON/PMON masks and noise clock
+  // may hold what the replay set but never wrote: rebuild the masks from the channels and
+  // write them, and SPUCNT, unconditionally.
+  pmonMask=nonMask=eonMask=0;
+  for (int i=0; i<24; i++) {
+    if (chan[i].pitchMod && i>0) pmonMask|=1U<<i;
+    if (chan[i].noise) nonMask|=1U<<i;
+    if (chan[i].reverb) eonMask|=1U<<i;
+  }
+  writeMask(PS1_PMON_LO,pmonMask,0,pmonMask&1,true);
+  writeMask(PS1_PMON_LO,pmonMask,16,(pmonMask>>16)&1,true);
+  writeMask(PS1_NON_LO,nonMask,0,nonMask&1,true);
+  writeMask(PS1_NON_LO,nonMask,16,(nonMask>>16)&1,true);
+  writeMask(PS1_EON_LO,eonMask,0,eonMask&1,true);
+  writeMask(PS1_EON_LO,eonMask,16,(eonMask>>16)&1,true);
+  writeCtrl();
 }
 
 SharedChannel* DivPlatformPS1::getChanState(int ch) {
