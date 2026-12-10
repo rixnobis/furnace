@@ -383,6 +383,14 @@ void DivPlatformPS1::tick(bool sysTick) {
       chan[i].pitchMod=chan[i].std.ex1.val&PS1_SPECIAL_PMOD;
       chan[i].specialChanged=true;
     }
+    // 11xx/12xx/13xx since the last tick, over the macro
+    if (chan[i].fxSet) {
+      if (chan[i].fxSet&PS1_SPECIAL_NOISE) chan[i].noise=chan[i].fxSpecial&PS1_SPECIAL_NOISE;
+      if (chan[i].fxSet&PS1_SPECIAL_REVERB) chan[i].reverb=chan[i].fxSpecial&PS1_SPECIAL_REVERB;
+      if (chan[i].fxSet&PS1_SPECIAL_PMOD) chan[i].pitchMod=chan[i].fxSpecial&PS1_SPECIAL_PMOD;
+      chan[i].fxSet=0;
+      chan[i].specialChanged=true;
+    }
     // Noise Freq macro: the noise clock is global (SPUCNT bits 13-8), so the last voice to
     // write it in a tick wins, the same as 1Dxx.
     if (chan[i].std.duty.had) {
@@ -468,11 +476,12 @@ int DivPlatformPS1::dispatch(DivCommand c) {
       chan[c.chan].sweepStart[0]=env.sweepStartL;
       chan[c.chan].sweepStart[1]=env.sweepStartR;
       chan[c.chan].sweepPending[0]=chan[c.chan].sweepPending[1]=0;
-      // noise/reverb/pitch mod start off on every note; the Special macro (ex1) sets them
-      // from its first tick, which runs before the key-on below.
-      chan[c.chan].reverb=false;
-      chan[c.chan].noise=false;
-      chan[c.chan].pitchMod=false;
+      // noise/reverb/pitch mod start from the channel's 11xx/12xx/13xx state (off until an
+      // effect sets one); the Special macro (ex1) overrides them from its first tick, which runs
+      // before the key-on below.
+      chan[c.chan].noise=chan[c.chan].fxSpecial&PS1_SPECIAL_NOISE;
+      chan[c.chan].reverb=chan[c.chan].fxSpecial&PS1_SPECIAL_REVERB;
+      chan[c.chan].pitchMod=chan[c.chan].fxSpecial&PS1_SPECIAL_PMOD;
       if (c.value!=DIV_NOTE_NULL) {
         chan[c.chan].sample=ins->amiga.getSample(c.value);
         chan[c.chan].pitchTable=samplePitchTable.get(chan[c.chan].sample);
@@ -560,6 +569,20 @@ int DivPlatformPS1::dispatch(DivCommand c) {
     case DIV_CMD_GET_VOLMAX:
       return 127;
       break;
+    case DIV_CMD_STD_NOISE_MODE:
+    case DIV_CMD_SNES_ECHO:
+    case DIV_CMD_SNES_PITCH_MOD: {
+      // 11xx noise, 12xx reverb, 13xx pitch mod: 00 off, anything else on. live from the next
+      // tick, and the channel keeps it for later notes.
+      unsigned char bit=(c.cmd==DIV_CMD_STD_NOISE_MODE)?PS1_SPECIAL_NOISE:(c.cmd==DIV_CMD_SNES_ECHO)?PS1_SPECIAL_REVERB:PS1_SPECIAL_PMOD;
+      if (c.value) {
+        chan[c.chan].fxSpecial|=bit;
+      } else {
+        chan[c.chan].fxSpecial&=~bit;
+      }
+      chan[c.chan].fxSet|=bit;
+      break;
+    }
     case DIV_CMD_STD_NOISE_FREQ:
       // the noise clock is global: SPUCNT bits 13-8 (shift 13-10, step 9-8).
       noiseFreq=c.value&0x3f;
@@ -592,6 +615,22 @@ void DivPlatformPS1::forceIns() {
     chan[i].volumeChanged=true;
     chan[i].freqChanged=true;
   }
+  // after a seek (register writes were skipped) the cached NON/EON/PMON masks and noise clock
+  // may hold what the replay set but never wrote: rebuild the masks from the channels and
+  // write them, and SPUCNT, unconditionally.
+  pmonMask=nonMask=eonMask=0;
+  for (int i=0; i<24; i++) {
+    if (chan[i].pitchMod && i>0) pmonMask|=1U<<i;
+    if (chan[i].noise) nonMask|=1U<<i;
+    if (chan[i].reverb) eonMask|=1U<<i;
+  }
+  writeMask(PS1_PMON_LO,pmonMask,0,pmonMask&1,true);
+  writeMask(PS1_PMON_LO,pmonMask,16,(pmonMask>>16)&1,true);
+  writeMask(PS1_NON_LO,nonMask,0,nonMask&1,true);
+  writeMask(PS1_NON_LO,nonMask,16,(nonMask>>16)&1,true);
+  writeMask(PS1_EON_LO,eonMask,0,eonMask&1,true);
+  writeMask(PS1_EON_LO,eonMask,16,(eonMask>>16)&1,true);
+  writeCtrl();
 }
 
 SharedChannel* DivPlatformPS1::getChanState(int ch) {

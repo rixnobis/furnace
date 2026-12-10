@@ -2856,6 +2856,9 @@ void DivEngine::registerSystems() {
     DivChanDefFunc(simpleChanDef<DIV_CH_PCM,DIV_INS_PS1,DIV_INS_AMIGA>),
     {},
     {
+      {0x11, {DIV_CMD_STD_NOISE_MODE, _("11xx: Toggle noise (00: off; anything else: on; kept for later notes, the Special macro overrides it)")}},
+      {0x12, {DIV_CMD_SNES_ECHO, _("12xx: Toggle reverb (00: off; anything else: on; kept for later notes, the Special macro overrides it)")}},
+      {0x13, {DIV_CMD_SNES_PITCH_MOD, _("13xx: Toggle pitch modulation by the previous channel (00: off; anything else: on; kept for later notes, the Special macro overrides it)")}},
       {0x1d, {DIV_CMD_STD_NOISE_FREQ, _("1Dxx: Set noise frequency (00 to 3F; global, for voices with noise on)")}},
       {0x20, {DIV_CMD_PS1_SWEEP_L, _("20xx: Sweep left volume, linear (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},
       {0x21, {DIV_CMD_PS1_SWEEP_R, _("21xx: Sweep right volume, linear (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},
@@ -2871,6 +2874,9 @@ void DivEngine::registerSystems() {
     DivChanDefFunc(simpleChanDef<DIV_CH_PCM,DIV_INS_PS1,DIV_INS_AMIGA>),
     {},
     {
+      {0x11, {DIV_CMD_STD_NOISE_MODE, _("11xx: Toggle noise (00: off; anything else: on; kept for later notes, the Special macro overrides it)")}},
+      {0x12, {DIV_CMD_SNES_ECHO, _("12xx: Toggle reverb (00: off; anything else: on; kept for later notes, the Special macro overrides it)")}},
+      {0x13, {DIV_CMD_SNES_PITCH_MOD, _("13xx: Toggle pitch modulation by the previous channel (00: off; anything else: on; kept for later notes, the Special macro overrides it)")}},
       {0x1d, {DIV_CMD_STD_NOISE_FREQ, _("1Dxx: Set noise frequency (00 to 3F; global, for voices with noise on)")}},
       {0x20, {DIV_CMD_PS1_SWEEP_L, _("20xx: Sweep left volume, linear (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},
       {0x21, {DIV_CMD_PS1_SWEEP_R, _("21xx: Sweep right volume, linear (00 to 7F: rate, lower is faster; 80 to FF: same, decreasing; starts from the current level)")}},

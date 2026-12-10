@@ -1088,6 +1088,174 @@ static int specialArm(DivEngine& e, const char* wavPath) {
   return ok?0:1;
 }
 
+// ---- 11xx/12xx/13xx toggle effects arm ----
+
+static int fxToggleArm(DivEngine& e) {
+  const int rate=44100;
+  const size_t tickLen=rate/60;
+  bool ok=true;
+  DivSample* s=newSample(rate,rate);
+  for (int i=0; i<rate; i++) s->data16[i]=(short)round(16000.0*sin(2.0*M_PI*1000.0*i/rate));
+  int ss=addSample(e,s);
+  int insPlain=addPS1Ins(e,ss,false,false,false);
+  int insRvb=addPS1Ins(e,ss,false,false,false);
+  setMacro(e.song.ins[insRvb]->std.ex1Macro,{PS1_SPECIAL_REVERB});
+  int insSeq=addPS1Ins(e,ss,false,false,false);
+  setMacro(e.song.ins[insSeq]->std.ex1Macro,{PS1_SPECIAL_NOISE,PS1_SPECIAL_REVERB});
+  short bl[tickLen], br[tickLen];
+  short* bufs[2]={bl,br};
+  auto step=[&](DivPlatformPS1& p) { p.tick(true); p.acquire(bufs,tickLen); };
+  auto check=[&](DivPlatformPS1& p, int ch, int n, int rv, int pm, const char* what) {
+    int gn=maskBit(p,0xd94,ch), grv=maskBit(p,0xd98,ch), gpm=maskBit(p,0xd90,ch);
+    bool o=gn==n && grv==rv && gpm==pm;
+    printf("%s: voice %d NON=%d EON=%d PMON=%d (want %d %d %d): %s\n",what,ch,gn,grv,gpm,n,rv,pm,o?"OK":"FAIL");
+    if (!o) ok=false;
+  };
+  {
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,3,insPlain));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,108));
+    step(p);
+    check(p,3,0,0,0,"plain note, no effect (control)");
+    p.dispatch(DivCommand(DIV_CMD_STD_NOISE_MODE,3,1));
+    step(p);
+    check(p,3,1,0,0,"11 01 mid-note");
+    p.dispatch(DivCommand(DIV_CMD_SNES_ECHO,3,0x40));
+    step(p);
+    check(p,3,1,1,0,"12 40 mid-note");
+    p.dispatch(DivCommand(DIV_CMD_SNES_PITCH_MOD,3,1));
+    step(p);
+    check(p,3,1,1,1,"13 01 mid-note");
+    p.dispatch(DivCommand(DIV_CMD_STD_NOISE_MODE,3,0));
+    step(p);
+    check(p,3,0,1,1,"11 00 mid-note");
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,96));
+    step(p);
+    check(p,3,0,1,1,"next note keeps 12/13");
+    // voice 0 cannot be pitch-modulated, effect or not
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,0,insPlain));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,0,108));
+    p.dispatch(DivCommand(DIV_CMD_SNES_PITCH_MOD,0,1));
+    step(p);
+    check(p,0,0,0,0,"13 01 on voice 0");
+    // a reset forgets the effect state
+    p.reset();
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,3,insPlain));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,108));
+    step(p);
+    check(p,3,0,0,0,"after reset");
+    p.quit();
+  }
+  {
+    // the Special macro overrides the channel state from its first tick...
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,3,insRvb));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,108));
+    step(p);
+    check(p,3,0,1,0,"Special macro {reverb}, no effect (control)");
+    // ...but an effect on the note's own row wins over that first step
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,108));
+    p.dispatch(DivCommand(DIV_CMD_SNES_ECHO,3,0));
+    step(p);
+    check(p,3,0,0,0,"Special macro {reverb} + 12 00 on the note row");
+    step(p);
+    check(p,3,0,0,0,"  one tick later (macro has no new step)");
+    // and the macro's later steps win over an earlier effect
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,3,insSeq));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,108));
+    p.dispatch(DivCommand(DIV_CMD_STD_NOISE_MODE,3,0));
+    step(p);
+    check(p,3,0,0,0,"Special macro {noise,reverb} + 11 00, tick 1");
+    step(p);
+    check(p,3,0,1,0,"  tick 2 (macro step 2)");
+    p.quit();
+  }
+  {
+    // a seek: the replay runs with register writes skipped, then forceIns. the effects set
+    // during it (and 1Dxx) must reach the registers when playback resumes.
+    DivPlatformPS1 p;
+    p.init(&e,24,rate,DivConfig());
+    p.renderSamples(0);
+    p.setSkipRegisterWrites(true);
+    p.dispatch(DivCommand(DIV_CMD_INSTRUMENT,3,insPlain));
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,108));
+    p.dispatch(DivCommand(DIV_CMD_STD_NOISE_MODE,3,1));
+    p.dispatch(DivCommand(DIV_CMD_SNES_ECHO,3,1));
+    p.dispatch(DivCommand(DIV_CMD_SNES_PITCH_MOD,3,1));
+    p.dispatch(DivCommand(DIV_CMD_STD_NOISE_FREQ,3,0x2a));
+    step(p);
+    p.setSkipRegisterWrites(false);
+    p.forceIns();
+    p.dispatch(DivCommand(DIV_CMD_NOTE_ON,3,96));
+    step(p);
+    check(p,3,1,1,1,"after a seek that set 11/12/13");
+    bool nc=noiseClock(p)==0x2a;
+    printf("  noise clock after the seek %02x (want 2a): %s\n",noiseClock(p),nc?"OK":"FAIL");
+    if (!nc) ok=false;
+    p.quit();
+  }
+  printf("fxtoggle arm: %s\n",ok?"OK":"FAIL");
+  return ok?0:1;
+}
+
+static bool fileBytes(const char* path, std::vector<unsigned char>& out);
+
+// 11xx-13xx through the playback engine on a real song: 11 01 on channel 0's first note row must
+// set NON, and 12 00 must clear EON, which keynote's instruments turn on with their Special macro
+// (so it is cleared on that row and back with the next note). the same song without the effect is
+// the control.
+static int fxSongRun(const char* songPath, int fx, int fxVal, unsigned int regLo, int& seen, int& note) {
+  std::vector<unsigned char> song;
+  if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return -1; }
+  DivEngine e;
+  e.preInit(true);
+  e.setAudio(DIV_AUDIO_DUMMY);
+  if (!e.init()) return -1;
+  unsigned char* b=new unsigned char[song.size()];
+  memcpy(b,song.data(),song.size());
+  if (!e.load(b,song.size(),songPath)) { printf("load failed\n"); return -1; }
+  if (e.song.system[0]!=DIV_SYSTEM_PS1) { printf("chip 0 is not PS1\n"); return -1; }
+  DivPattern* pat=e.curSubSong->pat[0].getPattern(e.curSubSong->orders.ord[0][0],true);
+  note=-1;
+  for (int r=0; r<e.curSubSong->patLen; r++) if (pat->newData[r][DIV_PAT_NOTE]>=0 && pat->newData[r][DIV_PAT_NOTE]<180) { note=r; break; }
+  if (note<0) { printf("no note on channel 0 in order 0\n"); return -1; }
+  if (fx>=0) {
+    pat->newData[note][DIV_PAT_FX(0)]=fx;
+    pat->newData[note][DIV_PAT_FXVAL(0)]=fxVal;
+  }
+  e.play();
+  float bl[512], br[512];
+  float* outs[2]={bl,br};
+  seen=0;
+  for (int i=0; i<400; i++) {
+    e.nextBuf(NULL,outs,0,2,512);
+    const unsigned short* r=(const unsigned short*)e.getDispatch(0)->getRegisterPool();
+    if (r[(regLo-0xc00)>>1]&1) seen++;
+  }
+  return 0;
+}
+
+static int fxSongArm(const char* songPath) {
+  bool ok=true;
+  const struct { int fx, val; unsigned int reg; const char* name; } t[2]={{0x11,1,0xd94,"NON"},{0x12,0,0xd98,"EON"}};
+  for (int k=0; k<2; k++) {
+    int on=0, off=0, rowOn=-1, rowOff=-1;
+    if (fxSongRun(songPath,t[k].fx,t[k].val,t[k].reg,on,rowOn)<0) { ok=false; break; }
+    if (fxSongRun(songPath,-1,0,t[k].reg,off,rowOff)<0) { ok=false; break; }
+    bool o=t[k].val?(on>0 && off==0):(on<off && on>0);
+    printf("%02X%02X on channel 0 row %d: %s bit 0 set in %d of 400 buffers; without it (control) %d: %s\n",t[k].fx,t[k].val,rowOn,t[k].name,on,off,o?"OK":"FAIL");
+    if (!o) ok=false;
+  }
+  finishLogFile();
+  printf("fxsong arm: %s\n",ok?"OK":"FAIL");
+  fflush(stdout);
+  _exit(ok?0:1);
+}
+
 // ---- channel mode hints arm ----
 
 static const char* hintName(const char* h) {
@@ -3114,18 +3282,20 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"dawlen")==0) return withLogClosed(dawLenArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"dawmap")==0) return withLogClosed(dawMapArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"daw")==0) return withLogClosed(dawArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
+  if (strcmp(mode,"fxsong")==0) return fxSongArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"rvbregs")==0) return rvbRegsArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur",argc>3?argv[3]:NULL);
   if (strcmp(mode,"osc")==0) {
     DivEngine e;
     return oscArm(e);
   }
-  if (strcmp(mode,"reverb")==0 || strcmp(mode,"noise")==0 || strcmp(mode,"pmod")==0 || strcmp(mode,"special")==0 || strcmp(mode,"sweep")==0 || strcmp(mode,"hints")==0) {
+  if (strcmp(mode,"reverb")==0 || strcmp(mode,"noise")==0 || strcmp(mode,"pmod")==0 || strcmp(mode,"special")==0 || strcmp(mode,"fxtoggle")==0 || strcmp(mode,"sweep")==0 || strcmp(mode,"hints")==0) {
     DivEngine e;
     if (strcmp(mode,"hints")==0) return hintsArm(e);
     if (strcmp(mode,"sweep")==0) return sweepArm(e,argc>2?argv[2]:NULL);
     if (strcmp(mode,"reverb")==0) return reverbArm(e);
     if (strcmp(mode,"noise")==0) return noiseArm(e);
     if (strcmp(mode,"special")==0) return specialArm(e,argc>2?argv[2]:NULL);
+    if (strcmp(mode,"fxtoggle")==0) return fxToggleArm(e);
     return pmodArm(e);
   }
   bool noteOn=strcmp(mode,"off")!=0;
