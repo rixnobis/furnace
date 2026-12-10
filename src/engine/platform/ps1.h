@@ -105,6 +105,10 @@ class DivPlatformPS1: public DivDispatch {
     unsigned char sweepStart[2];
     // sweep words from effects 20xx-23xx and the Sweep macros, written on the next tick (0 = none)
     unsigned short sweepPending[2];
+    // noise/reverb/pitch mod as last set by 11xx/12xx/13xx (PS1_SPECIAL_* bits): every note starts
+    // from it. fxSet marks the bits an effect wrote since the last tick, which win over the Special
+    // macro on that tick (an effect on a note's row beats the macro's first step).
+    unsigned char fxSpecial, fxSet;
     Channel(bool linear=true):
       SharedChannel(127,linear),
       sample(-1),
@@ -117,7 +121,9 @@ class DivPlatformPS1: public DivDispatch {
       noise(false),
       pitchMod(false),
       useEnv(true),
-      specialChanged(false) {
+      specialChanged(false),
+      fxSpecial(0),
+      fxSet(0) {
       keyOnSweep[0]=keyOnSweep[1]=0;
       sweepStart[0]=sweepStart[1]=0;
       sweepPending[0]=sweepPending[1]=0;

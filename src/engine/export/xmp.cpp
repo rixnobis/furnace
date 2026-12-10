@@ -47,6 +47,7 @@ enum {
   L_NOISE_MACRO,
   L_ENV_OFF_REL,
   L_SWEEP,
+  L_TOGGLE,
   L_MAX
 };
 
@@ -64,6 +65,7 @@ const char* lossNames[L_MAX]={
   "instruments with a Noise Freq macro (not exported; the noise clock comes from 1Dxx only)",
   "releases whose envelope mode depends on the path to them (exported as a key off)",
   "volume sweep (instruments with a sweep or Sweep macro, 20xx-23xx effects; not exported)",
+  "noise/reverb/pitch-mod toggles (11xx-13xx effects; not exported)",
 };
 
 struct Cell {
@@ -301,6 +303,7 @@ void DivExportXMP::run() {
               break;
             case 0x0b: if (otherFx>=0) loss[L_EXTRA_FX]++; otherFx=0x0b; otherFxv=fv; loss[L_JUMP]++; break;
             case 0x20: case 0x21: case 0x22: case 0x23: loss[L_SWEEP]++; break;
+            case 0x11: case 0x12: case 0x13: loss[L_TOGGLE]++; break;
             default: loss[L_EFFECT]++; break;
           }
         }
