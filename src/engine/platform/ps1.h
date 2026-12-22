@@ -109,6 +109,10 @@ class DivPlatformPS1: public DivDispatch {
     // from it. fxSet marks the bits an effect wrote since the last tick, which win over the Special
     // macro on that tick (an effect on a note's row beats the macro's first step).
     unsigned char fxSpecial, fxSet;
+    // the note the sample map plays for a slide or legato target. a raw frequency is not mapped.
+    int mapNote(int n) const {
+      return (n&DIV_NOTE_RAW_FLAG)?n:(n+sampleNoteDelta);
+    }
     Channel(bool linear=true):
       SharedChannel(127,linear),
       sample(-1),

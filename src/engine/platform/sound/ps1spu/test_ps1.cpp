@@ -3608,6 +3608,36 @@ static int slidesArm(const char* songPath) {
     printf("  0308: %d ticks between the notes, %d past the second; key-ons %d (without it %d)\n",between,over,keyOns(glide),keyOns(plain));
     check("0308 glides up to the second note and stops there",between>0 && over==0 && glide.pitch[last]==plain.pitch[last]);
     check("0308 does not key on again",keyOns(glide)==keyOns(plain)-1);
+
+    // the same on an instrument whose sample map plays every note two octaves down
+    DivInstrument* ins=e.getIns(p->newData[row][DIV_PAT_INS]);
+    ins->amiga.useNoteMap=true;
+    for (int n=0; n<180; n++) {
+      ins->amiga.noteMap[n].map=ins->amiga.initSample;
+      ins->amiga.noteMap[n].freq=MAX(0,n-24);
+    }
+    DAWCurve mapped=run({},-1);
+    DAWCurve mdown=run({{0,row+1,0,0x02,0x20}},-1);
+    DAWCurve mlow=run({{0,row+2,0,0xea,0x01}},10);
+    // a two-step arpeggio macro after a legato must play what it plays on the same note keyed on
+    ins->std.arpMacro.len=2;
+    ins->std.arpMacro.loop=0;
+    ins->std.arpMacro.val[0]=0;
+    ins->std.arpMacro.val[1]=12;
+    DAWCurve mkeyed=run({},note+2);
+    DAWCurve mleg=run({{0,row+2,0,0xea,0x01}},note+2);
+    check("forward completed every mapped span",played);
+    if (!played) continue;
+    const int mbase=mapped.pitch[last];
+    printf("  mapped 24 down, last tick: held %04X, 0220 %04X, legato to note 10 %04X\n",mbase,mdown.pitch[last],mlow.pitch[last]);
+    check("the map lowers the pitch",mbase<base);
+    check("0220 lowers a mapped note",mdown.pitch[last]<mbase);
+    check("legato to a note the map takes below 0 lowers the pitch",mlow.pitch[last]<mbase);
+    std::set<int> pk, pl;
+    for (int t=last-3; t<=last; t++) { pk.insert(mkeyed.pitch[t]); pl.insert(mleg.pitch[t]); }
+    printf("  arpeggio macro on note+2: keyed %04X/%04X, legato %04X/%04X\n",*pk.begin(),*pk.rbegin(),*pl.begin(),*pl.rbegin());
+    check("an arpeggio macro after a legato plays the mapped notes",pk.size()==2 && pk==pl);
+    check("the legato does not key on again",keyOns(mleg)==keyOns(mkeyed)-1);
   }
   printf("slides: %s\n",fails?"FAIL":"PASS");
   return fails?1:0;
