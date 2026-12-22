@@ -277,6 +277,11 @@ void FurnaceGUI::insEditPS1(DivInstrument* ins) {
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("%s",_("off: the hardware envelope goes to full and holds, volume comes from the volume macro, and a macro release keeps the voice on"));
     }
+    // the register words sit on the same line, at the right
+    String adsrWord=fmt::sprintf("ADSR: %.4X %.4X",(int)ins->ps1.getHwADSR1(),(int)ins->ps1.getHwADSR2());
+    sameLineMaybe(ImGui::CalcTextSize(adsrWord.c_str()).x);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX()+MAX(0.0f,ImGui::GetContentRegionAvail().x-ImGui::CalcTextSize(adsrWord.c_str()).x));
+    ImGui::TextUnformatted(adsrWord.c_str());
     if (ins->ps1.useEnv && ImGui::BeginTable("PS1EnvParams",6,ImGuiTableFlags_NoHostExtendX)) {
       ImGui::TableSetupColumn("c0",ImGuiTableColumnFlags_WidthFixed,sliderSize.x);
       ImGui::TableSetupColumn("c1",ImGuiTableColumnFlags_WidthFixed,sliderSize.x);
@@ -327,8 +332,21 @@ void FurnaceGUI::insEditPS1(DivInstrument* ins) {
     }
 
     if (ins->ps1.useEnv) {
-      P(ImGui::Checkbox(_("Exponential attack"),&ins->ps1.arExp));
-      ImGui::Text(_("Sustain direction:"));
+      // one line where the window is wide enough
+      auto widgetWidth=[](const char* label) {
+        return ImGui::GetFrameHeight()+ImGui::GetStyle().ItemInnerSpacing.x+ImGui::CalcTextSize(label).x;
+      };
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(_("Exponential:"));
+      sameLineMaybe(widgetWidth(_("Attack")));
+      P(ImGui::Checkbox(_("Attack"),&ins->ps1.arExp));
+      sameLineMaybe(widgetWidth(_("Sustain")));
+      P(ImGui::Checkbox(_("Sustain"),&ins->ps1.srExp));
+      sameLineMaybe(widgetWidth(_("Release")));
+      P(ImGui::Checkbox(_("Release"),&ins->ps1.rrExp));
+      sameLineMaybe(ImGui::CalcTextSize(_("Sustain direction:")).x+widgetWidth(_("Increase"))+widgetWidth(_("Decrease"))+2.0f*ImGui::GetStyle().ItemSpacing.x);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(_("Sustain direction:"));
       ImGui::SameLine();
       if (ImGui::RadioButton(_("Increase"),!ins->ps1.srDec)) { PARAMETER
         ins->ps1.srDec=false;
@@ -337,12 +355,7 @@ void FurnaceGUI::insEditPS1(DivInstrument* ins) {
       if (ImGui::RadioButton(_("Decrease"),ins->ps1.srDec)) { PARAMETER
         ins->ps1.srDec=true;
       }
-      P(ImGui::Checkbox(_("Exponential sustain"),&ins->ps1.srExp));
-      P(ImGui::Checkbox(_("Exponential release"),&ins->ps1.rrExp));
     }
-
-
-    ImGui::Text("ADSR: %.4X %.4X",ins->ps1.getHwADSR1(),ins->ps1.getHwADSR2());
 
     ImGui::Separator();
     // Sweep L and R side by side; their settings stay in place, greyed out while the sweep is off
@@ -362,6 +375,8 @@ void FurnaceGUI::insEditPS1(DivInstrument* ins) {
           ImGui::SetTooltip("%s",_("the hardware volume sweep: at key on the volume is set to Start, then it moves by itself"));
         }
         ImGui::BeginDisabled(!on);
+        ImGui::SameLine();
+        P(ImGui::Checkbox(_("Phase invert"),&neg));
         if (ImGui::RadioButton(_("Linear"),!ex)) { PARAMETER
           ex=false;
         }
@@ -376,7 +391,6 @@ void FurnaceGUI::insEditPS1(DivInstrument* ins) {
         if (ImGui::RadioButton(_("Decrease"),dec)) { PARAMETER
           dec=true;
         }
-        P(ImGui::Checkbox(_("Phase invert"),&neg));
         P(CWSliderScalar(_("Rate"),ImGuiDataType_U8,&rate,&_ZERO,&_ONE_HUNDRED_TWENTY_SEVEN)); rightClickable
         PS1_RATE_TOOLTIP
         P(CWSliderScalar(_("Start"),ImGuiDataType_U8,&start,&_ZERO,&_ONE_HUNDRED_TWENTY_SEVEN)); rightClickable

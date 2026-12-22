@@ -288,7 +288,12 @@ void FurnaceGUI::drawDAWView() {
       short lo=179, hi=0;
       for (const DAWNote& rn: notes) { lo=MIN(lo,rn.note); hi=MAX(hi,rn.note); }
       if (notes.empty()) {
-        ImGui::Text(_("%s has no notes."),e->getChannelShortName(dv.chan));
+        // opened while playing: the song has not been read yet
+        if (dv.map.empty() && playing) {
+          ImGui::TextUnformatted(_("the notes show up when playback stops."));
+        } else {
+          ImGui::Text(_("%s has no notes."),e->getChannelShortName(dv.chan));
+        }
       } else {
         lo=MAX(0,lo-2); hi=MIN(179,hi+2);
         const float noteH=MAX(3.0f*dpiScale,ImGui::GetTextLineHeight()*0.35f);
