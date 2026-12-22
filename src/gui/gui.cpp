@@ -2263,7 +2263,7 @@ void FurnaceGUI::openFileDialog(FurnaceGUIFileDialogs type) {
       if (!dirExists(workingDirIns)) workingDirIns=getHomeDir();
       hasOpened=fileDialog->openLoad(
         _("Load Instrument"),
-        {_("all compatible files"), "*.fui *.dmp *.tfi *.vgi *.eif *.s3i *.sbi *.opli *.opni *.y12 *.bnk *.ff *.gyb *.opm *.wopl *.wopn",
+        {_("all compatible files"), "*.fui *.dmp *.tfi *.vgi *.eif *.s3i *.sbi *.opli *.opni *.y12 *.bnk *.ff *.gyb *.opm *.wopl *.wopn *.sfz",
          _("Furnace instrument"), "*.fui",
          _("DefleMask preset"), "*.dmp",
          _("TFM Music Maker instrument"), "*.tfi",
@@ -2280,6 +2280,7 @@ void FurnaceGUI::openFileDialog(FurnaceGUIFileDialogs type) {
          _("VOPM preset bank"), "*.opm",
          _("Wohlstand WOPL bank"), "*.wopl",
          _("Wohlstand WOPN bank"), "*.wopn",
+         _("SFZ instrument"), "*.sfz",
          _("all files"), "*"},
         workingDirIns,
         dpiScale,
@@ -4841,6 +4842,8 @@ bool FurnaceGUI::loop() {
             }
             int sampleCountBefore=e->song.sampleLen;
             std::vector<DivInstrument*> instruments=e->instrumentFromFile(ev.drop.file,true,settings.readInsNames);
+            // sampleFromFile clears the warnings
+            String insWarnings=e->getWarnings();
             std::vector<DivSample*> samples=e->sampleFromFile(ev.drop.file);
             DivWavetable* droppedWave=NULL;
             //DivSample* droppedSample=NULL;
@@ -4849,8 +4852,8 @@ bool FurnaceGUI::loop() {
                 e->renderSamplesP();
                 e->notifyPitchTable();
               }
-              if (!e->getWarnings().empty()) {
-                showWarning(e->getWarnings(),GUI_WARN_GENERIC);
+              if (!insWarnings.empty()) {
+                showWarning(insWarnings,GUI_WARN_GENERIC);
               }
               int instrumentCount=-1;
               for (DivInstrument* i: instruments) {

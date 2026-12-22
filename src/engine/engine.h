@@ -1122,6 +1122,8 @@ class DivEngine {
   void loadFF(SafeReader& reader, std::vector<DivInstrument*>& ret, String& stripPath);
   void loadWOPL(SafeReader& reader, std::vector<DivInstrument*>& ret, String& stripPath);
   void loadWOPN(SafeReader& reader, std::vector<DivInstrument*>& ret, String& stripPath);
+  // takes a path: an SFZ names its samples relative to itself. adds them to the song if loadAssets is set.
+  void loadSFZ(const char* path, std::vector<DivInstrument*>& ret, String& stripPath, bool loadAssets);
 
   /**
    * these functions load sample banks.

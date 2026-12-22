@@ -125,6 +125,7 @@ declaring a range.
   - VOPM preset bank (.opm)
   - Wohlstand WOPL bank (.wopl)
   - Wohlstand WOPN bank (.wopn)
+  - SFZ instrument (.sfz): key ranges, tuning and loops become one instrument with a sample map. samples are added to the song. a note plays one sample, so velocity layers and round robins are left out.
 
 ## wavetable
 

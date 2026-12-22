@@ -1889,6 +1889,12 @@ std::vector<DivInstrument*> DivEngine::instrumentFromFile(const char* path, bool
     for (const char* i=pathRedux; i!=pathReduxEnd && (*i); i++) {
       stripPath+=*i;
     }
+    String ext=pathReduxEnd;
+    for (char& i: ext) if (i>='A' && i<='Z') i+='a'-'A';
+    if (ext==".sfz") {
+      loadSFZ(path,ret,stripPath,loadAssets);
+      return ret;
+    }
   }
 
   FILE* f=ps_fopen(path,"rb");
