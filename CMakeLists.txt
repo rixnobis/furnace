@@ -825,6 +825,7 @@ src/engine/daw.cpp
 src/engine/export.cpp
 src/engine/exportDef.cpp
 src/engine/fileOpsIns.cpp
+src/engine/fileOpsSfz.cpp
 src/engine/fileOpsSample.cpp
 src/engine/filePlayer.cpp
 src/engine/filter.cpp

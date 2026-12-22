@@ -35,6 +35,7 @@
 #include "../../ps1.h"
 #include "../../ps2.h"
 #include "../../../../ta-log.h"
+#include "../../../../fileutils.h"
 #include "../../../daw.h"
 #include "furIcons.h"
 
@@ -3698,6 +3699,176 @@ static int alignLoopArm() {
   return ok?0:1;
 }
 
+// a mono 16-bit WAV holding a sine at the given MIDI note, with an optional smpl chunk (root, loop)
+static bool writeSineWav(const String& path, int rate, int frames, double midiNote, double amp, int root=-1, int ls=-1, int le=-1, double rootFraction=0.0) {
+  std::vector<unsigned char> o;
+  auto u32=[&](unsigned int v) { for (int i=0; i<4; i++) o.push_back((v>>(8*i))&255); };
+  auto u16=[&](unsigned int v) { for (int i=0; i<2; i++) o.push_back((v>>(8*i))&255); };
+  auto tag=[&](const char* t) { for (int i=0; i<4; i++) o.push_back(t[i]); };
+  tag("RIFF"); u32(0); tag("WAVE");
+  tag("fmt "); u32(16); u16(1); u16(1); u32(rate); u32(rate*2); u16(2); u16(16);
+  if (root>=0) {
+    bool loop=ls>=0;
+    tag("smpl"); u32(36+(loop?24:0));
+    u32(0); u32(0); u32(1000000000/rate); u32(root); u32((unsigned int)(rootFraction*4294967296.0)); u32(0); u32(0); u32(loop?1:0); u32(0);
+    if (loop) { u32(0); u32(0); u32(ls); u32(le); u32(0); u32(0); }
+  }
+  tag("data"); u32(frames*2);
+  double hz=440.0*pow(2.0,(midiNote-69.0)/12.0);
+  for (int i=0; i<frames; i++) u16((unsigned short)(short)round(amp*sin(2.0*M_PI*hz*i/rate)));
+  unsigned int riff=o.size()-8;
+  for (int i=0; i<4; i++) o[4+i]=(riff>>(8*i))&255;
+  FILE* f=fopen(path.c_str(),"wb");
+  if (f==NULL) return false;
+  bool ok=fwrite(o.data(),1,o.size(),f)==o.size();
+  fclose(f);
+  return ok;
+}
+
+// SFZ import: every key plays the right sample at the right pitch, with the loop the file asks for
+static int sfzArm(const char* dirPath) {
+  int fails=0;
+  auto check=[&](const char* what, bool ok) {
+    printf("  %s: %s\n",what,ok?"OK":"FAIL");
+    if (!ok) fails++;
+  };
+  String dir=dirPath;
+  makeDir(dir.c_str());
+  makeDir((dir+"/Samples").c_str());
+  auto text=[&](const char* name, const String& body) {
+    FILE* f=fopen((dir+"/"+name).c_str(),"wb");
+    if (f==NULL) return false;
+    bool ok=fwrite(body.data(),1,body.size(),f)==body.size();
+    fclose(f);
+    return ok;
+  };
+  bool wrote=
+    writeSineWav(dir+"/Samples/Low Note C2.wav",44100,20000,36,12000) &&
+    writeSineWav(dir+"/Samples/mid.wav",32000,20000,60.5,12000,60,1000,3016) &&
+    writeSineWav(dir+"/Samples/soft.wav",32000,4000,60,3000) &&
+    writeSineWav(dir+"/Samples/high.wav",44100,20000,84,12000,84) &&
+    writeSineWav(dir+"/Samples/drum.wav",44100,5000,70,12000) &&
+    writeSineWav(dir+"/Samples/frac.wav",44100,5000,60.3,12000,60,-1,-1,0.3) &&
+    text("keys.inc","#define $TOPKEY 95\r\n") &&
+    text("test.sfz",
+      "// comment with sample=no.wav\r\n"
+      "#include \"keys.inc\"\r\n"
+      "<control> default_path=samples\\\r\n"
+      "<global> volume=-3 /* over\r\n two lines */\r\n"
+      "<group> lovel=0 hivel=127\r\n"
+      "<region> sample=Low Note C2.wav lokey=c2 hikey=47 pitch_keycenter=36 loop_mode=loop_continuous loop_start=5000 loop_end=9999\r\n"
+      "<region> sample=mid.wav lokey=48 hikey=71 pitch_keycenter=60 tune=-50 volume=-9\r\n"
+      "<region> sample=soft.wav lokey=48 hikey=71 hivel=63\r\n"
+      "<region> sample=HIGH.WAV lokey=72 hikey=$TOPKEY pitch_keycenter=sample loop_mode=one_shot\r\n"
+      "<region> sample=high.wav lokey=96 hikey=100 pitch_keycenter=84 transpose=-12 loop_mode=one_shot\r\n"
+      "<group>\r\n"
+      "<region> sample=drum.wav key=24 pitch_keycenter=70 pitch_keytrack=0 lokey=20 hikey=26\r\n"
+      "<region> sample=gone.wav key=10\r\n"
+      "<region> sample=soft.wav key=60 trigger=release\r\n"
+      "<region> sample=*sine key=12\r\n");
+  if (!wrote) { printf("sfz: cannot write to %s\n",dirPath); return 1; }
+
+  struct Want { int key; double pitch; const char* sample; };
+  // pitch is the MIDI note that must sound
+  const Want want[]={{36,36,"Low Note C2"},{47,47,"Low Note C2"},{48,48,"mid"},{60,60,"mid"},{71,71,"mid"},
+    {72,72,"high"},{95,95,"high"},{96,84,"high"},{100,88,"high"},{20,70,"drum"},{26,70,"drum"}};
+  for (int spu=0; spu<2; spu++) {
+    DivEngine e;
+    e.preInit(true);
+    e.setAudio(DIV_AUDIO_DUMMY);
+    if (!e.init()) return 1;
+    if (!e.changeSystem(0,spu?DIV_SYSTEM_PS1:DIV_SYSTEM_SNES,false)) { printf("changeSystem failed: %s\n",e.getLastError().c_str()); return 1; }
+    int before=e.song.sampleLen;
+    std::vector<DivInstrument*> got=e.instrumentFromFile((dir+"/test.sfz").c_str());
+    printf("%s: %d instrument(s), %d sample(s) added\n",spu?"PS1":"SNES",(int)got.size(),e.song.sampleLen-before);
+    check("one instrument",got.size()==1);
+    if (got.size()!=1) { printf("  %s\n",e.getLastError().c_str()); continue; }
+    DivInstrument* ins=got[0];
+    check("the instrument type fits the chip",ins->type==(spu?DIV_INS_PS1:DIV_INS_AMIGA));
+    // low, mid, high (shared by two regions), drum
+    check("four samples, the shared one once",e.song.sampleLen-before==4);
+    int bad=0;
+    for (const Want& w: want) {
+      int note=w.key+48;
+      int which=ins->amiga.getSample(note);
+      if (which<0 || which>=e.song.sampleLen || e.song.sample[which]->name!=w.sample) { printf("  key %d: wrong sample %d\n",w.key,which); bad++; continue; }
+      DivSample* s=e.song.sample[which];
+      // measure the sine in the sample: rising zero crossings over the first 3000 samples
+      int first=-1, last=-1, count=0;
+      for (int i=1; i<3000; i++) if (s->data16[i-1]<0 && s->data16[i]>=0) { if (first<0) first=i; last=i; count++; }
+      if (count<2) { printf("  key %d: silent\n",w.key); bad++; continue; }
+      double cycles=(double)(count-1)/(last-first);
+      double hz=cycles*s->centerRate*pow(2.0,(ins->amiga.getFreq(note)-108)/12.0);
+      double midi=69.0+12.0*log2(hz/440.0);
+      if (fabs(midi-w.pitch)>0.06) { printf("  key %d: plays note %.2f, want %.2f\n",w.key,midi,w.pitch); bad++; }
+    }
+    check("every key plays its sample at its pitch",bad==0);
+    check("keys outside every region play nothing",ins->amiga.getSample(101+48)<0 && ins->amiga.getSample(19+48)<0 && ins->amiga.getSample(27+48)<0);
+    DivSample* low=e.song.sample[ins->amiga.getSample(36+48)];
+    DivSample* mid=e.song.sample[ins->amiga.getSample(60+48)];
+    DivSample* high=e.song.sample[ins->amiga.getSample(84+48)];
+    printf("  loops: low %d-%d, mid %d-%d\n",low->loopStart,low->loopEnd,mid->loopStart,mid->loopEnd);
+    if (spu) {
+      check("loops sit on SPU blocks",low->loop && mid->loop && low->loopStart%28==0 && low->loopEnd%28==0 && mid->loopStart%28==0 && mid->loopEnd%28==0);
+    } else {
+      check("loop from the SFZ, end included",low->loop && low->loopStart==5000 && low->loopEnd==10000);
+      check("loop from the WAV",mid->loop && mid->loopStart==1000 && mid->loopEnd==3017);
+    }
+    check("one_shot does not loop",!high->loop);
+    int peakLow=0, peakMid=0;
+    for (int i=0; i<3000; i++) { peakLow=MAX(peakLow,abs(low->data16[i])); peakMid=MAX(peakMid,abs(mid->data16[i])); }
+    // the group clears nothing of <global>: low is at -3, mid at -9
+    check("volume differences are kept",abs(peakLow-12000)<20 && abs(peakMid-6014)<60);
+    String w=e.getWarnings();
+    check("the missing file, the release sample and the built-in wave are reported",w.find("gone.wav")!=String::npos && w.find("left out: a note")!=String::npos && w.find("waveform")!=String::npos);
+    for (DivInstrument* i: got) delete i;
+  }
+  // files that try to hang the parser or fill the memory
+  {
+    DivEngine e;
+    e.preInit(true);
+    e.setAudio(DIV_AUDIO_DUMMY);
+    if (!e.init()) return 1;
+    String spaces="<region> sample=a"+String(1000000,' ')+"b\n";
+    String regions, open;
+    for (int i=0; i<200000; i++) regions+="<region> ";
+    for (int i=0; i<1000000; i++) open+="<\n";
+    String bomb="#define $a "+String(1000000,'x')+"\n<region> sample=";
+    for (int i=0; i<20000; i++) bomb+="$a";
+    const String hostile[]={
+      "<region> sample=Samples/soft.wav tune=2000000 key=60",
+      "<region> sample=Samples/soft.wav transpose=-20000 key=60",
+      "<control> octave_offset=1000000000 <region> sample=Samples/soft.wav key=60",
+      spaces, regions, open, bomb
+    };
+    time_t start=time(NULL);
+    for (const String& h: hostile) {
+      if (!text("hostile.sfz",h)) return 1;
+      for (DivInstrument* i: e.instrumentFromFile((dir+"/hostile.sfz").c_str())) delete i;
+    }
+    check("hostile files end in good time",time(NULL)-start<20);
+
+    // edge values: end=0 is one sample long, a fractional root in the file keeps an untracked
+    // region at its own pitch, and an instrument read without its samples refers to none
+    if (!text("edge.sfz","<region> sample=Samples/mid.wav key=40 end=0\n<region> sample=Samples/frac.wav key=50 pitch_keycenter=sample pitch_keytrack=0\n")) return 1;
+    std::vector<DivInstrument*> bare=e.instrumentFromFile((dir+"/edge.sfz").c_str(),false);
+    check("no sample is referred to when samples are not loaded",bare.size()==1 && bare[0]->amiga.getSample(108)==-1);
+    for (DivInstrument* i: bare) delete i;
+    std::vector<DivInstrument*> edge=e.instrumentFromFile((dir+"/edge.sfz").c_str());
+    check("the edge file loads",edge.size()==1);
+    if (edge.size()==1) {
+      int one=edge[0]->amiga.getSample(40+48), frac=edge[0]->amiga.getSample(50+48);
+      check("end=0 keeps one sample",one>=0 && e.song.sample[one]->samples==1);
+      double ratio=(frac<0)?0.0:(e.song.sample[frac]->centerRate*pow(2.0,(edge[0]->amiga.getFreq(50+48)-108)/12.0)/44100.0);
+      printf("  untracked region with root 60.30 plays at %.4f of its own rate\n",ratio);
+      check("an untracked region with a fractional root plays at its own rate",fabs(ratio-1.0)<0.001);
+    }
+    for (DivInstrument* i: edge) delete i;
+  }
+  printf("sfz: %s\n",fails?"FAIL":"PASS");
+  return fails?1:0;
+}
+
 int main(int argc, char** argv) {
   const char* mode=argc>1?argv[1]:"on";
   if (strcmp(mode,"spu")==0) return spuArm(argc>2?argv[2]:"/tmp",argc>3?argv[3]:NULL);
@@ -3711,6 +3882,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"fmt")==0) return fmtArm();
   if (strcmp(mode,"envlen")==0) return envLenArm();
   if (strcmp(mode,"alignloop")==0) return alignLoopArm();
+  if (strcmp(mode,"sfz")==0) return withLogClosed(sfzArm(argc>2?argv[2]:"/tmp/ps1spu-sfz"));
   if (strcmp(mode,"ps2song")==0) {
     if (argc<4) { printf("usage: ps1spu_test ps2song <in.fur> <out.fur>\n"); return 1; }
     return ps2SongArm(argv[2],argv[3]);
