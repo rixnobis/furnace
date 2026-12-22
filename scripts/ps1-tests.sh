@@ -11,7 +11,7 @@ mkdir -p "$logs/spu" "$logs/sfz" "$logs/damaged" || exit 2
 [ -x "$bin" ] || { echo "no such binary: $bin"; exit 2; }
 [ -f papers/ps1-examples/keynote.fur ] || { echo "run this from the top of the tree"; exit 2; }
 
-arms="alignloop clock damaged dawedit dawlen dawmap dawnotes envlen envoff fmt fxsong fxtoggle hints
+arms="alignloop clock damaged dawedit dawlen dawmap dawnotes envlen envoff fmt formats fxsong fxtoggle hints
   noise osc pmod ps2 ps2ram ramhigh reverb rvbnames rvbregs sfz slides special spu sweep
   xmedge xmp xmrel"
 

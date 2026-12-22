@@ -1044,7 +1044,7 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
         delete[] file;
         return false;
       }
-      if (subSongPtr.size()>255) {
+      if (subSongPtr.size()>256) {
         logE("too many subsongs!");
         lastError="too many subsongs!";
         delete[] file;

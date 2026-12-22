@@ -17,6 +17,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
+#include <vector>
 #include "sample.h"
 #include "../ta-log.h"
 #include "../fileutils.h"
@@ -1588,7 +1589,12 @@ void DivSample::render(unsigned int formatMask) {
         }
         break;
       case DIV_SAMPLE_DEPTH_IMA_ADPCM: // IMA ADPCM
-        if (adpcm_decode_block(data16,dataIMA,lengthIMA,samples)==0) logE("oh crap!");
+        if (samples>0) {
+          // the decoder writes one sample, then eight for every four bytes: up to eight too many
+          std::vector<short> decoded(1+(lengthIMA/4)*8,0);
+          if (adpcm_decode_block(decoded.data(),dataIMA,lengthIMA,decoded.size())==0) logE("oh crap!");
+          memcpy(data16,decoded.data(),MIN((size_t)samples,decoded.size())*sizeof(short));
+        }
         break;
       case DIV_SAMPLE_DEPTH_12BIT: // 12-bit PCM (MultiPCM)
         for (unsigned int i=0, j=0; i<samples; i+=2, j+=3) {

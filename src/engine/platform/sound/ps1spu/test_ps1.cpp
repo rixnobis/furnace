@@ -3869,6 +3869,61 @@ static int sfzArm(const char* dirPath) {
   return fails?1:0;
 }
 
+// every sample format, at lengths around the block sizes: encoded from 16-bit, decoded again, and
+// decoded from noise. Built with sanitizers, this finds any access outside of the sample buffers.
+static int formatsArm() {
+  const int lengths[]={0,1,2,3,7,8,9,15,16,17,27,28,29,63,64,65,127,128,129,255,256,257,510,511,512,513,1023,1024,1025,4095,4096,4097};
+  int done=0, lost=0, bad=0;
+  for (int length: lengths) {
+    for (int loop=0; loop<2; loop++) {
+      DivSample s;
+      s.depth=DIV_SAMPLE_DEPTH_16BIT;
+      s.centerRate=32000;
+      if (!s.init(length)) { bad++; continue; }
+      for (int i=0; i<length; i++) s.data16[i]=(short)round(12000.0*sin(2.0*M_PI*i/64.0));
+      if (loop && length>1) {
+        s.loop=true;
+        s.loopStart=length/2;
+        s.loopEnd=length;
+      }
+      s.render(0xffffffffU);
+      for (int d=0; d<DIV_SAMPLE_DEPTH_MAX; d++) {
+        if (d==2 || d==DIV_SAMPLE_DEPTH_16BIT) continue;
+        for (int noise=0; noise<2; noise++) {
+          DivSample t;
+          t.depth=(DivSampleDepth)d;
+          t.centerRate=32000;
+          if (!t.init(length)) { printf("  format %d, length %d: no buffer\n",d,length); bad++; continue; }
+          t.loop=s.loop;
+          t.loopStart=s.loopStart;
+          t.loopEnd=s.loopEnd;
+          DivSampleDepth was=s.depth;
+          s.depth=(DivSampleDepth)d;
+          size_t n=MIN(s.getCurBufLen(),t.getCurBufLen());
+          unsigned char* from=(unsigned char*)s.getCurBuf();
+          unsigned char* to=(unsigned char*)t.getCurBuf();
+          for (size_t i=0; i<n; i++) to[i]=noise?(unsigned char)((i*167+(i>>3)*31+d)&255):from[i];
+          s.depth=was;
+          t.render(0xffffffffU);
+          done++;
+          // the wave has to come back where the format can hold it
+          bool exact=(d==DIV_SAMPLE_DEPTH_8BIT || d==DIV_SAMPLE_DEPTH_12BIT || d==DIV_SAMPLE_DEPTH_IMA_ADPCM);
+          if (!noise && exact) {
+            int worst=0;
+            // IMA ADPCM starts with its smallest step and needs a while to catch up
+            for (int i=(d==DIV_SAMPLE_DEPTH_IMA_ADPCM)?64:0; i<length; i++) worst=MAX(worst,abs(t.data16[i]-s.data16[i]));
+            if (worst>1000) { printf("  format %d, length %d: off by %d\n",d,length,worst); lost++; }
+          }
+        }
+      }
+    }
+  }
+  bool ok=done>0 && !lost && !bad;
+  printf("formats: %d conversions, %d lost the wave, %d had no buffer\n",done,lost,bad);
+  printf("formats: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
 // damaged files: the SFZ importer and the .fur loader must refuse or survive them. The files are
 // the same on every run. Build with -fsanitize=address,undefined for this to see all it can.
 static int damagedArm(const char* dirPath, int count) {
@@ -4064,6 +4119,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"envlen")==0) return envLenArm();
   if (strcmp(mode,"alignloop")==0) return alignLoopArm();
   if (strcmp(mode,"sfz")==0) return withLogClosed(sfzArm(argc>2?argv[2]:"/tmp/ps1spu-sfz"));
+  if (strcmp(mode,"formats")==0) return withLogClosed(formatsArm());
   if (strcmp(mode,"damaged")==0) return withLogClosed(damagedArm(argc>2?argv[2]:"/tmp/ps1spu-damaged",argc>3?atoi(argv[3]):1500));
   if (strcmp(mode,"ps2song")==0) {
     if (argc<4) { printf("usage: ps1spu_test ps2song <in.fur> <out.fur>\n"); return 1; }
