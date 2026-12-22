@@ -3910,8 +3910,10 @@ static int formatsArm() {
           bool exact=(d==DIV_SAMPLE_DEPTH_8BIT || d==DIV_SAMPLE_DEPTH_12BIT || d==DIV_SAMPLE_DEPTH_IMA_ADPCM);
           if (!noise && exact) {
             int worst=0;
-            // IMA ADPCM starts with its smallest step and needs a while to catch up
-            for (int i=(d==DIV_SAMPLE_DEPTH_IMA_ADPCM)?64:0; i<length; i++) worst=MAX(worst,abs(t.data16[i]-s.data16[i]));
+            // IMA ADPCM starts with its smallest step and needs a while to catch up, and its
+            // encoder leaves out an incomplete group of eight at the end
+            bool ima=(d==DIV_SAMPLE_DEPTH_IMA_ADPCM);
+            for (int i=ima?64:0; i<(ima?length-8:length); i++) worst=MAX(worst,abs(t.data16[i]-s.data16[i]));
             if (worst>1000) { printf("  format %d, length %d: off by %d\n",d,length,worst); lost++; }
           }
         }
