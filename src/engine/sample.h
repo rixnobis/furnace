@@ -66,6 +66,13 @@ enum DivSampleDepth: unsigned char {
 unsigned char sampleDepthToFile(DivSampleDepth d);
 DivSampleDepth sampleDepthFromFile(unsigned char v);
 
+enum DivAlignLoopResult {
+  DIV_ALIGN_LOOP_OK=0,
+  DIV_ALIGN_LOOP_INVALID,
+  DIV_ALIGN_LOOP_RESAMPLE,
+  DIV_ALIGN_LOOP_TOO_SHORT
+};
+
 enum DivResampleFilters {
   DIV_RESAMPLE_NONE=0,
   DIV_RESAMPLE_LINEAR,
@@ -350,6 +357,17 @@ struct DivSample {
    * @return whether it was successful.
    */
   bool resample(double sRate, double tRate, int filter);
+
+  /**
+   * resample so that the loop length is a multiple of lengthAlign, then move the loop so that it
+   * starts on a multiple of startAlign. the sample keeps its pitch (centerRate follows).
+   * @warning do not attempt to do this outside of a synchronized block!
+   * @param startAlign loop start alignment in samples.
+   * @param lengthAlign loop length alignment in samples (a multiple of startAlign).
+   * @param filter the interpolation filter.
+   * @return DIV_ALIGN_LOOP_OK if successful. on any other result the loop is not aligned.
+   */
+  DivAlignLoopResult alignLoop(int startAlign, int lengthAlign, int filter);
 
   /**
    * convert sample depth.

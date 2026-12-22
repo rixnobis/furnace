@@ -1709,90 +1709,26 @@ void FurnaceGUI::doAction(int what) {
         showError(_("Tune Loop: sample must have a valid loop."));
         break;
       }
-      int currentLoopLength=sample->loopEnd-sample->loopStart;
-      if (currentLoopLength<1) {
-        showError(_("Tune Loop: loop length must be greater than zero."));
-        break;
-      }
-      static const int startAlign[7]={2,16,2,2,4,8,4};
-      static const int lengthAlign[7]={2,16,2,2,4,8,16};
-      if (sampleFixLoopTarget<0 || sampleFixLoopTarget>=7) sampleFixLoopTarget=0;
-      int targetIndex=sampleFixLoopTarget;
-      int alignLength=lengthAlign[targetIndex];
-      int targetLoopLength=((currentLoopLength+(alignLength>>1))/alignLength)*alignLength;
-      if (targetLoopLength<alignLength) targetLoopLength=alignLength;
-
-      double currentRate=sample->centerRate;
-      double targetFixRate=currentRate*((double)targetLoopLength/(double)currentLoopLength);
-      if (targetFixRate<100.0) targetFixRate=100.0;
-      if (targetFixRate>384000.0) targetFixRate=384000.0;
+      // same order as sampleFixLoopTargets in sampleEdit.cpp
+      static const int startAlign[GUI_SAMPLE_FIX_LOOP_TARGETS]={2,16,2,2,4,8,4,28};
+      static const int lengthAlign[GUI_SAMPLE_FIX_LOOP_TARGETS]={2,16,2,2,4,8,16,28};
+      if (sampleFixLoopTarget<0 || sampleFixLoopTarget>=GUI_SAMPLE_FIX_LOOP_TARGETS) sampleFixLoopTarget=0;
 
       sample->prepareUndo(true);
-      e->lockEngine([this,sample,currentRate,targetFixRate,targetIndex]() {
-        auto snapAlignedInRange=[](int value, int align, int minValue, int maxValue, int& out) -> bool {
-          if (minValue>maxValue) return false;
-          if (align<=1) {
-            out=CLAMP(value,minValue,maxValue);
-            return true;
-          }
-          int first=((minValue+align-1)/align)*align;
-          int last=(maxValue/align)*align;
-          if (first>last) return false;
-          int down=(value/align)*align;
-          if (value<0 && (value%align)!=0) down-=align;
-          int up=down+align;
-          if (down<first) down=first;
-          if (down>last) down=last;
-          if (up<first) up=first;
-          if (up>last) up=last;
-          int downDist=value-down;
-          if (downDist<0) downDist=-downDist;
-          int upDist=up-value;
-          if (upDist<0) upDist=-upDist;
-          out=(upDist<=downDist)?up:down;
-          return true;
-        };
-
-        if (!sample->resample(currentRate,targetFixRate,resampleStrat)) {
-          showError(_("couldn't resample! make sure your sample is 8 or 16-bit and that the target rate is at least 100Hz."));
-          return;
+      e->lockEngine([this,sample]() {
+        switch (sample->alignLoop(startAlign[sampleFixLoopTarget],lengthAlign[sampleFixLoopTarget],resampleStrat)) {
+          case DIV_ALIGN_LOOP_OK:
+            break;
+          case DIV_ALIGN_LOOP_INVALID:
+            showError(_("Tune Loop: sample must have a valid loop."));
+            break;
+          case DIV_ALIGN_LOOP_RESAMPLE:
+            showError(_("couldn't resample! make sure your sample is 8 or 16-bit and that the target rate is at least 100Hz."));
+            break;
+          case DIV_ALIGN_LOOP_TOO_SHORT:
+            showError(_("Tune Loop: sample is too short for selected target alignment."));
+            break;
         }
-
-        int sampleCount=(int)sample->samples;
-        int curLengthAlign=lengthAlign[targetIndex];
-        int curStartAlign=startAlign[targetIndex];
-        if (sampleCount<curLengthAlign) {
-          showError(_("Tune Loop: sample is too short for selected target alignment."));
-          return;
-        }
-
-        int currentStart=sample->loopStart;
-        int currentLength=sample->loopEnd-sample->loopStart;
-        if (currentLength<1) {
-          showError(_("Tune Loop: loop became invalid after resampling."));
-          return;
-        }
-
-        int snappedLength=0;
-        if (!snapAlignedInRange(currentLength,curLengthAlign,curLengthAlign,sampleCount,snappedLength)) {
-          showError(_("Tune Loop: unable to fit aligned loop length into sample bounds."));
-          return;
-        }
-
-        int snappedStart=0;
-        if (!snapAlignedInRange(currentStart,curStartAlign,0,sampleCount-snappedLength,snappedStart)) {
-          showError(_("Tune Loop: unable to fit aligned loop start into sample bounds."));
-          return;
-        }
-
-        sample->loopStart=snappedStart;
-        sample->loopEnd=snappedStart+snappedLength;
-        if (sample->loopEnd>sampleCount) sample->loopEnd=sampleCount;
-        if (sample->loopEnd<=sample->loopStart) {
-          showError(_("Tune Loop: failed to produce a valid aligned loop."));
-          return;
-        }
-
         e->renderSamples(curSample);
       });
       updateSampleTex=true;

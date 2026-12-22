@@ -1425,6 +1425,40 @@ bool DivSample::resample(double sRate, double tRate, int filter) {
   return false;
 }
 
+// nearest multiple of align to value, at most maxValue
+static int snapToAlign(int value, int align, int maxValue) {
+  int ret=((value+(align>>1))/align)*align;
+  int last=(maxValue/align)*align;
+  return (ret>last)?last:ret;
+}
+
+DivAlignLoopResult DivSample::alignLoop(int startAlign, int lengthAlign, int filter) {
+  if (startAlign<1 || lengthAlign<1) return DIV_ALIGN_LOOP_INVALID;
+  if (!isLoopable() || loopStart<0 || loopEnd<=loopStart) return DIV_ALIGN_LOOP_INVALID;
+  int length=loopEnd-loopStart;
+  int newLength=((length+(lengthAlign>>1))/lengthAlign)*lengthAlign;
+  if (newLength<lengthAlign) newLength=lengthAlign;
+
+  if (newLength!=length) {
+    double rate=centerRate;
+    // resample() truncates sample counts: without the nudge a loop over the whole sample can come
+    // out one sample short of newLength and lose a whole block below.
+    double newRate=rate*((double)newLength/(double)length)*(1.0+1e-9);
+    if (newRate<100.0) newRate=100.0;
+    if (newRate>384000.0) newRate=384000.0;
+    if (!resample(rate,newRate,filter)) return DIV_ALIGN_LOOP_RESAMPLE;
+    length=loopEnd-loopStart;
+  }
+
+  // the resampled length is within a sample of newLength, unless the rate hit a limit
+  if (length<newLength-1 || length>newLength+1) newLength=MAX(lengthAlign,snapToAlign(length,lengthAlign,samples));
+  if (newLength>(int)samples) newLength=((int)samples/lengthAlign)*lengthAlign;
+  if (newLength<lengthAlign) return DIV_ALIGN_LOOP_TOO_SHORT;
+  loopStart=snapToAlign(loopStart,startAlign,(int)samples-newLength);
+  loopEnd=loopStart+newLength;
+  return DIV_ALIGN_LOOP_OK;
+}
+
 #define NOT_IN_FORMAT(x) (depth!=x && formatMask&(1U<<(unsigned int)x))
 
 union IntFloat {

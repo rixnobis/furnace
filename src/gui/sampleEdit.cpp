@@ -51,14 +51,15 @@ const double timeMultipliers[13]={
   3600.0
 };
 
-const char* sampleFixLoopTargets[]={
+const char* sampleFixLoopTargets[GUI_SAMPLE_FIX_LOOP_TARGETS]={
   _N("Amiga"),
   _N("SNES"),
   _N("Namco C219"),
   _N("NDS 16-bit"),
   _N("NDS 8-bit"),
   _N("NDS IMA"),
-  _N("GBA DMA Sound")
+  _N("GBA DMA Sound"),
+  _N("PlayStation (SPU)")
 };
 
 #define SAMPLE_WARN(_x,_text) \
@@ -1666,8 +1667,8 @@ void FurnaceGUI::drawSampleEdit() {
         ImGui::SetTooltip(_("Align Loop Points"));
       }
       if (ImGui::BeginPopup("SFixLoopOpt")) {
-        if (this->sampleFixLoopTarget<0 || this->sampleFixLoopTarget>=7) this->sampleFixLoopTarget=0;
-        ImGui::Combo(_("Target"),&this->sampleFixLoopTarget,LocalizedComboGetter,sampleFixLoopTargets,7);
+        if (this->sampleFixLoopTarget<0 || this->sampleFixLoopTarget>=GUI_SAMPLE_FIX_LOOP_TARGETS) this->sampleFixLoopTarget=0;
+        ImGui::Combo(_("Target"),&this->sampleFixLoopTarget,LocalizedComboGetter,sampleFixLoopTargets,GUI_SAMPLE_FIX_LOOP_TARGETS);
         ImGui::Combo(_("Filter"),&resampleStrat,LocalizedComboGetter,resampleStrats,6);
         if (ImGui::Button(_("Apply"))) {
           doAction(GUI_ACTION_SAMPLE_FIX_LOOP);
