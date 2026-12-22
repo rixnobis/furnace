@@ -3973,7 +3973,19 @@ static int damagedArm(const char* dirPath, int count) {
     unsigned char* b=new unsigned char[bad.size()];
     memcpy(b,bad.data(),bad.size());
     timed([&]() {
-      if (l.load(b,bad.size(),"damaged.fur")) furIn++;
+      if (l.load(b,bad.size(),"damaged.fur")) {
+        furIn++;
+        // and it plays, for about a third of a second
+        std::vector<float> bufs[DIV_MAX_OUTPUTS];
+        float* out[DIV_MAX_OUTPUTS];
+        for (int j=0; j<DIV_MAX_OUTPUTS; j++) {
+          bufs[j].resize(1024);
+          out[j]=bufs[j].data();
+        }
+        l.play();
+        for (int j=0; j<16; j++) l.nextBuf(NULL,out,0,2,1024);
+        l.stop();
+      }
       else if (i==0) furIn=-count;
     });
   }
