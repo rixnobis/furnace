@@ -74,6 +74,7 @@ size_t SafeWriter::size() {
 
 int SafeWriter::write(const void* what, size_t count) {
   if (!operative) return 0;
+  if (count==0) return 0;
   checkSize(count);
   memcpy(buf+curSeek,what,count);
   curSeek+=count;

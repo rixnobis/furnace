@@ -924,7 +924,7 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
 
       // patchbay
       unsigned int conns=reader.readI();
-      if (conns>0) ds.patchbay.reserve(conns);
+      if (conns>0) ds.patchbay.reserve(MIN(conns,(unsigned int)(reader.size()/4)));
       for (unsigned int i=0; i<conns; i++) {
         ds.patchbay.push_back((unsigned int)reader.readI());
       }
@@ -936,7 +936,7 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
       memset(seenElement,0,DIV_ELEMENT_MAX*sizeof(bool));
       logD("elements present in this song:");
       while (hasElement) {
-        DivFileElementType elementType=(DivFileElementType)reader.readC();
+        DivFileElementType elementType=(DivFileElementType)(unsigned char)reader.readC();
         if (elementType<DIV_ELEMENT_MAX) {
           if (seenElement[elementType]) {
             logE("duplicate element type!");
@@ -1334,7 +1334,7 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
       for (int i=0; i<ds.sampleLen; i++) {
         samplePtr.push_back(reader.readI());
       }
-      patPtr.reserve(numberOfPats);
+      patPtr.reserve(MIN((size_t)numberOfPats,reader.size()/4));
       for (int i=0; i<numberOfPats; i++) patPtr.push_back(reader.readI());
 
       logD("reading orders (%d)...",subSong->ordersLen);
@@ -1563,7 +1563,7 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
 
         // patchbay
         unsigned int conns=reader.readI();
-        if (conns>0) ds.patchbay.reserve(conns);
+        if (conns>0) ds.patchbay.reserve(MIN(conns,(unsigned int)(reader.size()/4)));
         for (unsigned int i=0; i<conns; i++) {
           ds.patchbay.push_back((unsigned int)reader.readI());
         }

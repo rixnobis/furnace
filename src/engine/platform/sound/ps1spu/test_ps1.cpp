@@ -3909,6 +3909,7 @@ static int damagedArm(const char* dirPath, int count) {
   DivEngine* e=NULL;
   for (int i=0; i<count; i++) {
     if (i%50==0) {
+      if (e!=NULL) e->quit();
       delete e;
       e=new DivEngine;
       e->preInit(true);
@@ -3937,6 +3938,7 @@ static int damagedArm(const char* dirPath, int count) {
       for (DivInstrument* j: got) delete j;
     });
   }
+  if (e!=NULL) e->quit();
   delete e;
 
   // the bell song, uncompressed, with a few bytes changed or its end missing
@@ -3995,7 +3997,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"envlen")==0) return envLenArm();
   if (strcmp(mode,"alignloop")==0) return alignLoopArm();
   if (strcmp(mode,"sfz")==0) return withLogClosed(sfzArm(argc>2?argv[2]:"/tmp/ps1spu-sfz"));
-  if (strcmp(mode,"damaged")==0) return withLogClosed(damagedArm(argc>2?argv[2]:"/tmp/ps1spu-damaged",argc>3?atoi(argv[3]):500));
+  if (strcmp(mode,"damaged")==0) return withLogClosed(damagedArm(argc>2?argv[2]:"/tmp/ps1spu-damaged",argc>3?atoi(argv[3]):1500));
   if (strcmp(mode,"ps2song")==0) {
     if (argc<4) { printf("usage: ps1spu_test ps2song <in.fur> <out.fur>\n"); return 1; }
     return ps2SongArm(argv[2],argv[3]);

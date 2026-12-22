@@ -171,7 +171,11 @@ static bool sfzNote(const String& s, int& out) {
     out=note+(oct+1)*12;
     return true;
   }
-  return sscanf(s.c_str(),"%d",&out)==1;
+  double number=0.0;
+  if (sscanf(s.c_str(),"%lf",&number)!=1 || !std::isfinite(number)) return false;
+  // far outside of the keyboard is all the same, and leaves room to transpose
+  out=(int)CLAMP(number,-1000.0,1000.0);
+  return true;
 }
 
 static double sfzNumber(const SFZOpcodes& op, const char* name, double def) {
@@ -637,7 +641,7 @@ void DivEngine::loadSFZ(const char* path, std::vector<DivInstrument*>& ret, Stri
       }
 
       // tune through the sample's rate; octaves that take the rate out of its usual range go to the map
-      double rate=(double)s->centerRate*pow(2.0,semis/12.0);
+      double rate=(double)MAX(s->centerRate,100)*pow(2.0,semis/12.0);
       while (rate>96000.0) {
         rate/=2.0;
         semis-=12.0;
@@ -657,7 +661,7 @@ void DivEngine::loadSFZ(const char* path, std::vector<DivInstrument*>& ret, Stri
     for (int key=0; key<128; key++) {
       if (regionOf[key]!=i) continue;
       // pitch_keytrack 0 (drums) plays every key at the root's pitch
-      double played=r.root+(key-r.root)*r.track;
+      double played=CLAMP(r.root+(key-r.root)*r.track,-1000.0,1000.0);
       int note=(int)round(played)+SFZ_NOTE_OFFSET+noteShift;
       DivInstrumentAmiga::SampleMap& m=ins->amiga.noteMap[key+SFZ_NOTE_OFFSET];
       m.map=firstSample+which;

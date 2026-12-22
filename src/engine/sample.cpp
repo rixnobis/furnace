@@ -199,6 +199,10 @@ DivDataErrors DivSample::readSampleData(SafeReader& reader, short version) {
   if (version>=58) { // modern sample
     if (init(samples)) {
       reader.read(getCurBuf(),getCurBufLen());
+    } else if (samples>16777215) {
+      // damaged: keep the sample, without data
+      samples=0;
+      init(0);
     }
 #ifdef TA_BIG_ENDIAN
     // convert 16-bit samples to big-endian
@@ -228,6 +232,10 @@ DivDataErrors DivSample::readSampleData(SafeReader& reader, short version) {
     }
 #endif
 
+    if (pitch<0 || pitch>10) {
+      logW("sample pitch is wrong! (%d)",pitch);
+      pitch=5;
+    }
     if (pitch!=5) {
       logD("scaling from %d...",pitch);
     }
@@ -253,6 +261,9 @@ DivDataErrors DivSample::readSampleData(SafeReader& reader, short version) {
           data16[k++]=fmin(fmax(next,-32768),32767);
         }
       }
+    } else {
+      samples=0;
+      init(0);
     }
 
     delete[] data;
