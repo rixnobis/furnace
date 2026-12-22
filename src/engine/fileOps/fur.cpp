@@ -17,6 +17,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
+#include <cmath>
 #include "fileOpsCommon.h"
 
 struct PatToWrite {
@@ -2468,6 +2469,20 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
     } else if (ds.version<237 && ds.compatFlags.linearPitch!=0) {
       addWarning("this song used partial pitch linearity, which has been removed from Furnace. you may have to adjust your song.");
     }
+    // a damaged file may hold values that cannot be played
+    auto playable=[](float& v, float low, float high, float def) {
+      if (!std::isfinite(v)) v=def;
+      v=CLAMP(v,low,high);
+    };
+    for (DivSubSong* i: ds.subsong) playable(i->hz,0.1f,20000.0f,60.0f);
+    playable(ds.tuning,1.0f,100000.0f,440.0f);
+    playable(ds.masterVol,-1000.0f,1000.0f,1.0f);
+    for (int i=0; i<ds.systemLen; i++) {
+      playable(ds.systemVol[i],-1000.0f,1000.0f,1.0f);
+      playable(ds.systemPan[i],-1000.0f,1000.0f,0.0f);
+      playable(ds.systemPanFR[i],-1000.0f,1000.0f,0.0f);
+    }
+
     ds.recalcChans();
 
     if (active) quitDispatch();
