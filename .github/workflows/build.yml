@@ -5,6 +5,7 @@ on:
     branches: ps1
   pull_request:
     branches: ps1
+  workflow_dispatch:
 
 defaults:
   run:

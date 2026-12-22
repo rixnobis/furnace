@@ -1,0 +1,31 @@
+name: Retry jobs that got no runner
+
+# GitHub often has no macOS machine free for this fork: the job is cancelled after 15 minutes
+# without having run a step. Start those jobs again, and only when nothing else went wrong.
+
+on:
+  workflow_run:
+    workflows: ["Build furnace"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: ${{ github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 12 }}
+    runs-on: ubuntu-latest
+    steps:
+    - name: Restart them
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        RUN: ${{ github.event.workflow_run.id }}
+      run: |
+        jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?filter=latest&per_page=100")
+        bad=$(jq '[.jobs[]|select(.conclusion!="success" and .conclusion!="skipped")]|length' <<< "$jobs")
+        starved=$(jq '[.jobs[]|select(.conclusion=="cancelled" and (.steps|length)==0)]|length' <<< "$jobs")
+        echo "jobs that did not pass: $bad, of which never got a runner: $starved"
+        if [ "$starved" -gt 0 ] && [ "$bad" -eq "$starved" ]; then
+          gh run rerun "$RUN" --failed
+        fi
