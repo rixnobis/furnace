@@ -3700,7 +3700,7 @@ static int alignLoopArm() {
 }
 
 // a mono 16-bit WAV holding a sine at the given MIDI note, with an optional smpl chunk (root, loop)
-static bool writeSineWav(const String& path, int rate, int frames, double midiNote, double amp, int root=-1, int ls=-1, int le=-1) {
+static bool writeSineWav(const String& path, int rate, int frames, double midiNote, double amp, int root=-1, int ls=-1, int le=-1, double rootFraction=0.0) {
   std::vector<unsigned char> o;
   auto u32=[&](unsigned int v) { for (int i=0; i<4; i++) o.push_back((v>>(8*i))&255); };
   auto u16=[&](unsigned int v) { for (int i=0; i<2; i++) o.push_back((v>>(8*i))&255); };
@@ -3710,7 +3710,7 @@ static bool writeSineWav(const String& path, int rate, int frames, double midiNo
   if (root>=0) {
     bool loop=ls>=0;
     tag("smpl"); u32(36+(loop?24:0));
-    u32(0); u32(0); u32(1000000000/rate); u32(root); u32(0); u32(0); u32(0); u32(loop?1:0); u32(0);
+    u32(0); u32(0); u32(1000000000/rate); u32(root); u32((unsigned int)(rootFraction*4294967296.0)); u32(0); u32(0); u32(loop?1:0); u32(0);
     if (loop) { u32(0); u32(0); u32(ls); u32(le); u32(0); u32(0); }
   }
   tag("data"); u32(frames*2);
@@ -3748,6 +3748,7 @@ static int sfzArm(const char* dirPath) {
     writeSineWav(dir+"/Samples/soft.wav",32000,4000,60,3000) &&
     writeSineWav(dir+"/Samples/high.wav",44100,20000,84,12000,84) &&
     writeSineWav(dir+"/Samples/drum.wav",44100,5000,70,12000) &&
+    writeSineWav(dir+"/Samples/frac.wav",44100,5000,60.3,12000,60,-1,-1,0.3) &&
     text("keys.inc","#define $TOPKEY 95\r\n") &&
     text("test.sfz",
       "// comment with sample=no.wav\r\n"
@@ -3795,6 +3796,7 @@ static int sfzArm(const char* dirPath) {
       // measure the sine in the sample: rising zero crossings over the first 3000 samples
       int first=-1, last=-1, count=0;
       for (int i=1; i<3000; i++) if (s->data16[i-1]<0 && s->data16[i]>=0) { if (first<0) first=i; last=i; count++; }
+      if (count<2) { printf("  key %d: silent\n",w.key); bad++; continue; }
       double cycles=(double)(count-1)/(last-first);
       double hz=cycles*s->centerRate*pow(2.0,(ins->amiga.getFreq(note)-108)/12.0);
       double midi=69.0+12.0*log2(hz/440.0);
@@ -3828,15 +3830,16 @@ static int sfzArm(const char* dirPath) {
     e.setAudio(DIV_AUDIO_DUMMY);
     if (!e.init()) return 1;
     String spaces="<region> sample=a"+String(1000000,' ')+"b\n";
-    String regions;
+    String regions, open;
     for (int i=0; i<200000; i++) regions+="<region> ";
+    for (int i=0; i<1000000; i++) open+="<\n";
     String bomb="#define $a "+String(1000000,'x')+"\n<region> sample=";
     for (int i=0; i<20000; i++) bomb+="$a";
     const String hostile[]={
       "<region> sample=Samples/soft.wav tune=2000000 key=60",
       "<region> sample=Samples/soft.wav transpose=-20000 key=60",
       "<control> octave_offset=1000000000 <region> sample=Samples/soft.wav key=60",
-      spaces, regions, bomb
+      spaces, regions, open, bomb
     };
     time_t start=time(NULL);
     for (const String& h: hostile) {
@@ -3844,6 +3847,23 @@ static int sfzArm(const char* dirPath) {
       for (DivInstrument* i: e.instrumentFromFile((dir+"/hostile.sfz").c_str())) delete i;
     }
     check("hostile files end in good time",time(NULL)-start<20);
+
+    // edge values: end=0 is one sample long, a fractional root in the file keeps an untracked
+    // region at its own pitch, and an instrument read without its samples refers to none
+    if (!text("edge.sfz","<region> sample=Samples/mid.wav key=40 end=0\n<region> sample=Samples/frac.wav key=50 pitch_keycenter=sample pitch_keytrack=0\n")) return 1;
+    std::vector<DivInstrument*> bare=e.instrumentFromFile((dir+"/edge.sfz").c_str(),false);
+    check("no sample is referred to when samples are not loaded",bare.size()==1 && bare[0]->amiga.getSample(108)==-1);
+    for (DivInstrument* i: bare) delete i;
+    std::vector<DivInstrument*> edge=e.instrumentFromFile((dir+"/edge.sfz").c_str());
+    check("the edge file loads",edge.size()==1);
+    if (edge.size()==1) {
+      int one=edge[0]->amiga.getSample(40+48), frac=edge[0]->amiga.getSample(50+48);
+      check("end=0 keeps one sample",one>=0 && e.song.sample[one]->samples==1);
+      double ratio=(frac<0)?0.0:(e.song.sample[frac]->centerRate*pow(2.0,(edge[0]->amiga.getFreq(50+48)-108)/12.0)/44100.0);
+      printf("  untracked region with root 60.30 plays at %.4f of its own rate\n",ratio);
+      check("an untracked region with a fractional root plays at its own rate",fabs(ratio-1.0)<0.001);
+    }
+    for (DivInstrument* i: edge) delete i;
   }
   printf("sfz: %s\n",fails?"FAIL":"PASS");
   return fails?1:0;

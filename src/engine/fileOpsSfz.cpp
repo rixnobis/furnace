@@ -41,6 +41,8 @@ typedef std::map<String,String> SFZOpcodes;
 
 // MIDI note 60 is C-4, which is note 108 here
 #define SFZ_NOTE_OFFSET 48
+// "end" of a region that has none
+#define SFZ_NO_END 1000000000
 
 static bool sfzReadFile(const String& path, String& out) {
   FILE* f=ps_fopen(path.c_str(),"rb");
@@ -121,6 +123,12 @@ static bool sfzIsSpace(char c) {
 
 static bool sfzIsName(char c) {
   return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='$';
+}
+
+// position of c in s from pos on, or eol if this line does not have it
+static size_t sfzFindInLine(const String& s, char c, size_t pos, size_t eol) {
+  while (pos<eol && s[pos]!=c) pos++;
+  return pos;
 }
 
 static String sfzStripComments(const String& in) {
@@ -304,8 +312,8 @@ struct SFZParser {
         if (eol==String::npos) eol=text.size();
       }
       if (text[pos]=='<') {
-        size_t end=text.find('>',pos);
-        if (end==String::npos || end>eol) {
+        size_t end=sfzFindInLine(text,'>',pos,eol);
+        if (end==eol) {
           pos=eol;
           continue;
         }
@@ -329,9 +337,9 @@ struct SFZParser {
         continue;
       }
       if (text.compare(pos,8,"#include")==0) {
-        size_t q1=text.find('"',pos);
-        size_t q2=(q1==String::npos)?q1:text.find('"',q1+1);
-        if (q2==String::npos || q2>eol) {
+        size_t q1=sfzFindInLine(text,'"',pos,eol);
+        size_t q2=(q1==eol)?eol:sfzFindInLine(text,'"',q1+1,eol);
+        if (q2==eol) {
           pos=eol;
           continue;
         }
@@ -473,7 +481,7 @@ void DivEngine::loadSFZ(const char* path, std::vector<DivInstrument*>& ret, Stri
     r.track=sfzNumber(op,"pitch_keytrack",100)/100.0;
     r.gain=sfzNumber(op,"volume",0);
     r.offset=(int)sfzNumber(op,"offset",0);
-    r.end=(int)sfzNumber(op,"end",0);
+    r.end=(int)sfzNumber(op,"end",SFZ_NO_END);
     r.loopMode=sfzString(op,"loop_mode");
     r.loopStart=(int)sfzNumber(op,"loop_start",-1);
     r.loopEnd=(int)sfzNumber(op,"loop_end",-1);
@@ -527,12 +535,12 @@ void DivEngine::loadSFZ(const char* path, std::vector<DivInstrument*>& ret, Stri
     if (song.system[i]==DIV_SYSTEM_PS1 || song.system[i]==DIV_SYSTEM_PS2_SPU2) isSPU=true;
   }
   if (isSPU) ins->type=DIV_INS_PS1;
+  ins->amiga.initSample=-1;
   if (!loadAssets) {
     ret.push_back(ins);
     return;
   }
 
-  ins->amiga.initSample=-1;
   ins->amiga.useNoteMap=true;
   std::vector<SFZLoaded> loaded;
   std::vector<DivSample*> samples;
@@ -554,7 +562,10 @@ void DivEngine::loadSFZ(const char* path, std::vector<DivInstrument*>& ret, Stri
       if (sfzRootFromWAV(file,fileRoot)) r.root+=fileRoot-60.0;
     }
     // how far the sample has to go up for note 60 to sound right when it plays as itself
-    double semis=CLAMP(60.0-r.root+r.tune,-120.0,120.0);
+    double semis=60.0-r.root+r.tune;
+    // every key plays the same note, a whole one: the rest of a fractional root goes into the tuning
+    if (r.track==0.0) semis+=r.root-round(r.root);
+    semis=CLAMP(semis,-120.0,120.0);
     double gain=r.gain-maxGain;
     String key=fmt::sprintf("%s|%d|%d|%s|%d|%d|%.3f",file,r.offset,r.end,r.loopMode,r.loopStart,r.loopEnd,gain);
 
@@ -591,7 +602,7 @@ void DivEngine::loadSFZ(const char* path, std::vector<DivInstrument*>& ret, Stri
 
       if (s->depth==DIV_SAMPLE_DEPTH_16BIT || s->depth==DIV_SAMPLE_DEPTH_8BIT) {
         int begin=CLAMP(r.offset,0,(int)s->samples-1);
-        int end=(r.end>0 && r.end<(int)s->samples)?(r.end+1):(int)s->samples;
+        int end=(r.end<(int)s->samples)?(r.end+1):(int)s->samples;
         if (end>begin && (begin>0 || end<(int)s->samples)) {
           s->loop=false;
           s->loopStart=-1;
@@ -615,7 +626,14 @@ void DivEngine::loadSFZ(const char* path, std::vector<DivInstrument*>& ret, Stri
         s->loopStart=s->loop?loopStart:-1;
         s->loopEnd=s->loop?loopEnd:-1;
         // the SPU loops whole 28-sample blocks
-        if (s->loop && isSPU) s->alignLoop(28,28,DIV_RESAMPLE_BEST);
+        if (s->loop && isSPU && s->alignLoop(28,28,DIV_RESAMPLE_BEST)!=DIV_ALIGN_LOOP_OK) {
+          s->loop=false;
+          s->loopStart=-1;
+          s->loopEnd=-1;
+          failed.push_back(fmt::sprintf("%s: too short to loop on this chip",r.file));
+        }
+      } else if (r.offset>0 || r.end!=SFZ_NO_END || gain<0.0 || !r.loopMode.empty() || r.loopStart>=0 || r.loopEnd>=0) {
+        failed.push_back(fmt::sprintf("%s: already encoded, so its trim, volume and loop settings from the SFZ were not applied",r.file));
       }
 
       // tune through the sample's rate; octaves that take the rate out of its usual range go to the map
