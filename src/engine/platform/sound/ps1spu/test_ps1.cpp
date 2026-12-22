@@ -3869,6 +3869,118 @@ static int sfzArm(const char* dirPath) {
   return fails?1:0;
 }
 
+// damaged files: the SFZ importer and the .fur loader must refuse or survive them. The files are
+// the same on every run. Build with -fsanitize=address,undefined for this to see all it can.
+static int damagedArm(const char* dirPath, int count) {
+  String dir=dirPath;
+  makeDir(dir.c_str());
+  unsigned int seed=1;
+  auto rnd=[&](unsigned int n) {
+    seed^=seed<<13; seed^=seed>>17; seed^=seed<<5;
+    return seed%n;
+  };
+  auto put=[&](const char* name, const std::vector<unsigned char>& body) {
+    FILE* f=fopen((dir+"/"+name).c_str(),"wb");
+    if (f==NULL) return false;
+    bool ok=fwrite(body.data(),1,body.size(),f)==body.size();
+    fclose(f);
+    return ok;
+  };
+  std::vector<unsigned char> wav;
+  if (!writeSineWav(dir+"/good.wav",32000,600,60,12000,60,100,400) || !fileBytes((dir+"/good.wav").c_str(),wav)) {
+    printf("damaged: cannot write to %s\n",dirPath);
+    return 1;
+  }
+  const char* keys[]={"lokey","hikey","key","pitch_keycenter","tune","transpose","pitch_keytrack","volume","offset","end",
+    "loop_mode","loop_start","loop_end","hivel","seq_position","lorand","sw_last","sw_default","trigger","sample"};
+  const char* values[]={"0","-1","1","27","60","127","128","-128","2147483647","-2147483648","99999999999999999999","1e300","-1e300",
+    "nan","inf","0.5","c4","c#-1","b10","g","sample","loop_continuous","loop_sustain","one_shot","599","600","601","","$x","bad.wav","good.wav"};
+  const int numKeys=sizeof(keys)/sizeof(*keys);
+  const int numValues=sizeof(values)/sizeof(*values);
+  int sfzIn=0, furIn=0;
+  double slowest=0.0;
+  auto timed=[&](auto&& what) {
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC,&t0);
+    what();
+    clock_gettime(CLOCK_MONOTONIC,&t1);
+    slowest=MAX(slowest,(t1.tv_sec-t0.tv_sec)+(t1.tv_nsec-t0.tv_nsec)/1e9);
+  };
+  DivEngine* e=NULL;
+  for (int i=0; i<count; i++) {
+    if (i%50==0) {
+      delete e;
+      e=new DivEngine;
+      e->preInit(true);
+      e->setAudio(DIV_AUDIO_DUMMY);
+      if (!e->init()) return 1;
+      if (!e->changeSystem(0,(i%100)?DIV_SYSTEM_PS1:DIV_SYSTEM_SNES,false)) return 1;
+    }
+    std::vector<unsigned char> bad=wav;
+    // the header more often than the wave
+    for (unsigned int n=rnd(4); n>0; n--) bad[rnd(2)?rnd(120):rnd(bad.size())]=rnd(2)?(rnd(2)?0:255):rnd(256);
+    if (rnd(8)==0) bad.resize(rnd(bad.size()));
+    if (!put("bad.wav",bad)) return 1;
+    String s;
+    if (rnd(4)==0) s+=String("<control> note_offset=")+values[rnd(numValues)]+" octave_offset="+values[rnd(numValues)]+"\n#define $x "+values[rnd(numValues)]+"\n";
+    for (unsigned int r=1+rnd(3); r>0; r--) {
+      s+=rnd(6)?"<region> ":"<group> ";
+      s+=rnd(3)?"sample=good.wav":"sample=bad.wav";
+      for (unsigned int n=rnd(7); n>0; n--) s+=String(" ")+keys[rnd(numKeys)]+"="+values[rnd(numValues)];
+      s+="\n";
+    }
+    if (rnd(3)==0) for (unsigned int n=1+rnd(4); n>0; n--) s[rnd(s.size())]="<>=/*\"$# \n\t\\\0\377ak9"[rnd(17)];
+    if (!put("damaged.sfz",std::vector<unsigned char>(s.begin(),s.end()))) return 1;
+    timed([&]() {
+      std::vector<DivInstrument*> got=e->instrumentFromFile((dir+"/damaged.sfz").c_str());
+      if (!got.empty()) sfzIn++;
+      for (DivInstrument* j: got) delete j;
+    });
+  }
+  delete e;
+
+  // the bell song, uncompressed, with a few bytes changed or its end missing
+  std::vector<unsigned char> fur;
+  {
+    std::vector<unsigned char> song;
+    if (!fileBytes("papers/ps1-examples/pitchmod-bell.fur",song)) { printf("damaged: no example song\n"); return 1; }
+    DivEngine o;
+    o.preInit(true);
+    o.setAudio(DIV_AUDIO_DUMMY);
+    if (!o.init()) return 1;
+    unsigned char* b=new unsigned char[song.size()];
+    memcpy(b,song.data(),song.size());
+    if (!o.load(b,song.size(),"bell.fur")) return 1;
+    SafeWriter* w=o.saveFur();
+    if (w==NULL) return 1;
+    fur.assign(w->getFinalBuf(),w->getFinalBuf()+w->size());
+    w->finish();
+    delete w;
+  }
+  DivEngine l;
+  l.preInit(true);
+  l.setAudio(DIV_AUDIO_DUMMY);
+  if (!l.init()) return 1;
+  for (int i=0; i<count; i++) {
+    std::vector<unsigned char> bad=fur;
+    if (i>0) {
+      for (unsigned int n=1+rnd(4); n>0; n--) bad[16+(rnd(2)?rnd(bad.size()-16):rnd(MIN((unsigned int)bad.size()-16,1024u)))]=rnd(2)?(rnd(2)?0:255):rnd(256);
+      if (rnd(8)==0) bad.resize(16+rnd(bad.size()-16));
+    }
+    if (getenv("DAMAGED_KEEP") && !put("damaged.fur",bad)) return 1;
+    unsigned char* b=new unsigned char[bad.size()];
+    memcpy(b,bad.data(),bad.size());
+    timed([&]() {
+      if (l.load(b,bad.size(),"damaged.fur")) furIn++;
+      else if (i==0) furIn=-count;
+    });
+  }
+  bool ok=sfzIn>0 && sfzIn<count && furIn>0 && furIn<count && slowest<20.0;
+  printf("damaged: %d of %d SFZ files and %d of %d songs loaded, the slowest took %.2f s\n",sfzIn,count,furIn,count,slowest);
+  printf("damaged: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
 int main(int argc, char** argv) {
   const char* mode=argc>1?argv[1]:"on";
   if (strcmp(mode,"spu")==0) return spuArm(argc>2?argv[2]:"/tmp",argc>3?argv[3]:NULL);
@@ -3883,6 +3995,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"envlen")==0) return envLenArm();
   if (strcmp(mode,"alignloop")==0) return alignLoopArm();
   if (strcmp(mode,"sfz")==0) return withLogClosed(sfzArm(argc>2?argv[2]:"/tmp/ps1spu-sfz"));
+  if (strcmp(mode,"damaged")==0) return withLogClosed(damagedArm(argc>2?argv[2]:"/tmp/ps1spu-damaged",argc>3?atoi(argv[3]):500));
   if (strcmp(mode,"ps2song")==0) {
     if (argc<4) { printf("usage: ps1spu_test ps2song <in.fur> <out.fur>\n"); return 1; }
     return ps2SongArm(argv[2],argv[3]);
