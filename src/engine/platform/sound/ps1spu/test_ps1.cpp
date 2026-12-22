@@ -3536,6 +3536,83 @@ static int dawArm(const char* songPath) {
   return fails?1:0;
 }
 
+// pitch slides, legato and portamento in a song: 01xx/02xx move the pitch register up/down, 00xy
+// steps it, F1xx nudges it, and 03xx glides to the next note without keying on again
+static int slidesArm(const char* songPath) {
+  std::vector<unsigned char> song;
+  if (!fileBytes(songPath,song)) { printf("cannot open %s\n",songPath); return 1; }
+  int fails=0;
+  auto check=[&](const char* what, bool ok) {
+    printf("  %s: %s\n",what,ok?"OK":"FAIL");
+    if (!ok) fails++;
+  };
+  for (int linear=0; linear<2; linear++) {
+    DivEngine e;
+    e.preInit(true);
+    e.setAudio(DIV_AUDIO_DUMMY);
+    if (!e.init()) return 1;
+    unsigned char* b=new unsigned char[song.size()];
+    memcpy(b,song.data(),song.size());
+    if (!e.load(b,song.size(),songPath)) { printf("load failed\n"); return 1; }
+    e.song.compatFlags.linearPitch=linear;
+    int chan=-1, row=-1;
+    for (int c=0; c<24 && chan<0; c++) {
+      DivPattern* p=e.curPat[c].getPattern(e.curOrders->ord[c][0],false);
+      for (int r=0; r+8<e.curSubSong->patLen; r++) {
+        short n=p->newData[r][DIV_PAT_NOTE];
+        if (n>=0 && n<160) { chan=c; row=r; break; }
+      }
+    }
+    if (chan<0) { printf("no note in order 0\n"); return 1; }
+    const int rows=8;
+    const int ticks=rows*MAX(1,(int)e.curSubSong->speeds.val[0]);
+    if (e.curPat[chan].effectCols<1) e.curPat[chan].effectCols=1;
+    DivPattern* p=e.curPat[chan].getPattern(e.curOrders->ord[chan][0],true);
+    // one held note over the whole span, on one instrument (a new one keys on during a portamento)
+    for (int r=row+1; r<row+rows; r++) p->newData[r][DIV_PAT_NOTE]=p->newData[r][DIV_PAT_INS]=p->newData[r][DIV_PAT_VOL]=-1;
+    const short note=p->newData[row][DIV_PAT_NOTE];
+    bool played=true;
+    auto run=[&](std::vector<DAWCmd> cmds, short second) {
+      DAWCurve c;
+      DivDAW::clearEffects(&e,chan,0,row,rows);
+      p->newData[row+2][DIV_PAT_NOTE]=second;
+      DivDAW::apply(&e,chan,cmds);
+      if (!DivDAW::forward(&e,chan,0,row,ticks,c)) played=false;
+      return c;
+    };
+    auto keyOns=[](const DAWCurve& c) { int n=0; for (char k: c.keyOn) n+=k?1:0; return n; };
+    DAWCurve held=run({},-1);
+    DAWCurve up=run({{0,row+1,0,0x01,0x20}},-1);
+    DAWCurve down=run({{0,row+1,0,0x02,0x20}},-1);
+    DAWCurve fine=run({{0,row+1,0,0xf1,0x20}},-1);
+    DAWCurve arp=run({{0,row+1,0,0x00,0x47}},-1);
+    DAWCurve plain=run({},note+2);
+    DAWCurve glide=run({{0,row+2,0,0x03,0x08}},note+2);
+    printf("linearPitch=%d: chan %d row %d, %d ticks\n",linear,chan,row,ticks);
+    check("forward completed every span",played);
+    if (!played) continue;
+    const int last=ticks-1;
+    const int base=held.pitch[last];
+    printf("  last tick: held %04X, 0120 %04X, 0220 %04X, F120 %04X; second note plain %04X, 0308 %04X\n",base,up.pitch[last],down.pitch[last],fine.pitch[last],plain.pitch[last],glide.pitch[last]);
+    check("0120 raises the pitch",up.pitch[last]>base);
+    check("0220 lowers the pitch",down.pitch[last]<base);
+    check("F120 raises the pitch",fine.pitch[last]>base);
+    std::set<int> steps;
+    for (int t=0; t<ticks; t++) if (arp.pitch[t]>0) steps.insert(arp.pitch[t]);
+    check("0047 plays three pitches",steps.size()==3);
+    int between=0, over=0;
+    for (int t=0; t<ticks; t++) {
+      if (glide.pitch[t]>base && glide.pitch[t]<plain.pitch[last]) between++;
+      if (glide.pitch[t]>plain.pitch[last]) over++;
+    }
+    printf("  0308: %d ticks between the notes, %d past the second; key-ons %d (without it %d)\n",between,over,keyOns(glide),keyOns(plain));
+    check("0308 glides up to the second note and stops there",between>0 && over==0 && glide.pitch[last]==plain.pitch[last]);
+    check("0308 does not key on again",keyOns(glide)==keyOns(plain)-1);
+  }
+  printf("slides: %s\n",fails?"FAIL":"PASS");
+  return fails?1:0;
+}
+
 int main(int argc, char** argv) {
   const char* mode=argc>1?argv[1]:"on";
   if (strcmp(mode,"spu")==0) return spuArm(argc>2?argv[2]:"/tmp",argc>3?argv[3]:NULL);
@@ -3559,6 +3636,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"dawedit")==0) return withLogClosed(dawEditArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"dawlen")==0) return withLogClosed(dawLenArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"dawmap")==0) return withLogClosed(dawMapArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
+  if (strcmp(mode,"slides")==0) return withLogClosed(slidesArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"daw")==0) return withLogClosed(dawArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur"));
   if (strcmp(mode,"fxsong")==0) return fxSongArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"rvbnames")==0) return rvbNamesArm();
