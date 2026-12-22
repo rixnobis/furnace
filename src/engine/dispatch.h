@@ -595,6 +595,9 @@ struct SharedChannel {
    * @param note the note.
    */
   int calcBaseFreq(int note) {
+    // a sample map or an arpeggio can take a note below 0, which sets the raw flag too. it also
+    // sets bit 30, and a raw frequency never does.
+    if (note<0 && (note&0x40000000)) note=0;
     rawFreq=note&DIV_NOTE_RAW_FLAG;
     if (rawFreq) {
       return note&(~DIV_NOTE_RAW_FLAG);
