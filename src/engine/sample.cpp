@@ -17,6 +17,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
+#include <vector>
 #include "sample.h"
 #include "../ta-log.h"
 #include "../fileutils.h"
@@ -199,6 +200,10 @@ DivDataErrors DivSample::readSampleData(SafeReader& reader, short version) {
   if (version>=58) { // modern sample
     if (init(samples)) {
       reader.read(getCurBuf(),getCurBufLen());
+    } else if (samples>16777215) {
+      // damaged: keep the sample, without data
+      samples=0;
+      init(0);
     }
 #ifdef TA_BIG_ENDIAN
     // convert 16-bit samples to big-endian
@@ -228,6 +233,10 @@ DivDataErrors DivSample::readSampleData(SafeReader& reader, short version) {
     }
 #endif
 
+    if (pitch<0 || pitch>10) {
+      logW("sample pitch is wrong! (%d)",pitch);
+      pitch=5;
+    }
     if (pitch!=5) {
       logD("scaling from %d...",pitch);
     }
@@ -253,6 +262,9 @@ DivDataErrors DivSample::readSampleData(SafeReader& reader, short version) {
           data16[k++]=fmin(fmax(next,-32768),32767);
         }
       }
+    } else {
+      samples=0;
+      init(0);
     }
 
     delete[] data;
@@ -1577,7 +1589,12 @@ void DivSample::render(unsigned int formatMask) {
         }
         break;
       case DIV_SAMPLE_DEPTH_IMA_ADPCM: // IMA ADPCM
-        if (adpcm_decode_block(data16,dataIMA,lengthIMA,samples)==0) logE("oh crap!");
+        if (samples>0) {
+          // the decoder writes one sample, then eight for every four bytes: up to eight too many
+          std::vector<short> decoded(1+(lengthIMA/4)*8,0);
+          if (adpcm_decode_block(decoded.data(),dataIMA,lengthIMA,decoded.size())==0) logE("oh crap!");
+          memcpy(data16,decoded.data(),MIN((size_t)samples,decoded.size())*sizeof(short));
+        }
         break;
       case DIV_SAMPLE_DEPTH_12BIT: // 12-bit PCM (MultiPCM)
         for (unsigned int i=0, j=0; i<samples; i+=2, j+=3) {

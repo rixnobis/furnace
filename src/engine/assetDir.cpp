@@ -19,6 +19,7 @@
 
 #include "assetDir.h"
 #include "../ta-log.h"
+#include "../ta-utils.h"
 
 void moveAsset(std::vector<DivAssetDir>& dir, int before, int after) {
   // safety check
@@ -167,7 +168,8 @@ DivDataErrors readAssetDirData(SafeReader& reader, std::vector<DivAssetDir>& dir
   unsigned int numDirs=reader.readI();
 
   // create directories
-  dir.reserve(numDirs);
+  // a directory takes three bytes at least, so a damaged count cannot ask for more than the file holds
+  dir.reserve(MIN(numDirs,(unsigned int)(reader.size()/3)));
   for (unsigned int i=0; i<numDirs; i++) {
     DivAssetDir d;
 

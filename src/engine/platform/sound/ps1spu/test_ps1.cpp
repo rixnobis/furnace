@@ -3869,6 +3869,244 @@ static int sfzArm(const char* dirPath) {
   return fails?1:0;
 }
 
+// every sample format, at lengths around the block sizes: encoded from 16-bit, decoded again, and
+// decoded from noise. Built with sanitizers, this finds any access outside of the sample buffers.
+static int formatsArm() {
+  const int lengths[]={0,1,2,3,7,8,9,15,16,17,27,28,29,63,64,65,127,128,129,255,256,257,510,511,512,513,1023,1024,1025,4095,4096,4097};
+  int done=0, lost=0, bad=0;
+  for (int length: lengths) {
+    for (int loop=0; loop<2; loop++) {
+      DivSample s;
+      s.depth=DIV_SAMPLE_DEPTH_16BIT;
+      s.centerRate=32000;
+      if (!s.init(length)) { bad++; continue; }
+      for (int i=0; i<length; i++) s.data16[i]=(short)round(12000.0*sin(2.0*M_PI*i/64.0));
+      if (loop && length>1) {
+        s.loop=true;
+        s.loopStart=length/2;
+        s.loopEnd=length;
+      }
+      s.render(0xffffffffU);
+      for (int d=0; d<DIV_SAMPLE_DEPTH_MAX; d++) {
+        if (d==2 || d==DIV_SAMPLE_DEPTH_16BIT) continue;
+        for (int noise=0; noise<2; noise++) {
+          DivSample t;
+          t.depth=(DivSampleDepth)d;
+          t.centerRate=32000;
+          if (!t.init(length)) { printf("  format %d, length %d: no buffer\n",d,length); bad++; continue; }
+          t.loop=s.loop;
+          t.loopStart=s.loopStart;
+          t.loopEnd=s.loopEnd;
+          DivSampleDepth was=s.depth;
+          s.depth=(DivSampleDepth)d;
+          size_t n=MIN(s.getCurBufLen(),t.getCurBufLen());
+          unsigned char* from=(unsigned char*)s.getCurBuf();
+          unsigned char* to=(unsigned char*)t.getCurBuf();
+          for (size_t i=0; i<n; i++) to[i]=noise?(unsigned char)((i*167+(i>>3)*31+d)&255):from[i];
+          s.depth=was;
+          t.render(0xffffffffU);
+          done++;
+          // the wave has to come back where the format can hold it
+          bool exact=(d==DIV_SAMPLE_DEPTH_8BIT || d==DIV_SAMPLE_DEPTH_12BIT || d==DIV_SAMPLE_DEPTH_IMA_ADPCM);
+          if (!noise && exact) {
+            int worst=0;
+            // IMA ADPCM starts with its smallest step and needs a while to catch up, and its
+            // encoder leaves out an incomplete group of eight at the end
+            bool ima=(d==DIV_SAMPLE_DEPTH_IMA_ADPCM);
+            for (int i=ima?64:0; i<(ima?length-8:length); i++) worst=MAX(worst,abs(t.data16[i]-s.data16[i]));
+            if (worst>1000) { printf("  format %d, length %d: off by %d\n",d,length,worst); lost++; }
+          }
+        }
+      }
+    }
+  }
+  bool ok=done>0 && !lost && !bad;
+  printf("formats: %d conversions, %d lost the wave, %d had no buffer\n",done,lost,bad);
+  printf("formats: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
+// damaged files: the SFZ importer and the .fur loader must refuse or survive them. The files are
+// the same on every run. Build with -fsanitize=address,undefined for this to see all it can.
+static int damagedArm(const char* dirPath, int count) {
+  String dir=dirPath;
+  makeDir(dir.c_str());
+  unsigned int seed=1;
+  auto rnd=[&](unsigned int n) {
+    seed^=seed<<13; seed^=seed>>17; seed^=seed<<5;
+    return seed%n;
+  };
+  // one draw to a statement: the order of evaluation inside an expression is up to the compiler
+  auto anyByte=[&]() -> unsigned char {
+    if (rnd(2)) return rnd(2)?0:255;
+    return rnd(256);
+  };
+  auto put=[&](const char* name, const std::vector<unsigned char>& body) {
+    FILE* f=fopen((dir+"/"+name).c_str(),"wb");
+    if (f==NULL) return false;
+    bool ok=fwrite(body.data(),1,body.size(),f)==body.size();
+    fclose(f);
+    return ok;
+  };
+  std::vector<unsigned char> wav;
+  if (!writeSineWav(dir+"/good.wav",32000,600,60,12000,60,100,400) || !fileBytes((dir+"/good.wav").c_str(),wav)) {
+    printf("damaged: cannot write to %s\n",dirPath);
+    return 1;
+  }
+  const char* keys[]={"lokey","hikey","key","pitch_keycenter","tune","transpose","pitch_keytrack","volume","offset","end",
+    "loop_mode","loop_start","loop_end","hivel","seq_position","lorand","sw_last","sw_default","trigger","sample"};
+  const char* values[]={"0","-1","1","27","60","127","128","-128","2147483647","-2147483648","99999999999999999999","1e300","-1e300",
+    "nan","inf","0.5","c4","c#-1","b10","g","sample","loop_continuous","loop_sustain","one_shot","599","600","601","","$x","bad.wav","good.wav"};
+  const int numKeys=sizeof(keys)/sizeof(*keys);
+  const int numValues=sizeof(values)/sizeof(*values);
+  int sfzIn=0, furIn=0;
+  bool goodSfz=true, goodFur=true;
+  double slowest=0.0;
+  auto timed=[&](auto&& what) {
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC,&t0);
+    what();
+    clock_gettime(CLOCK_MONOTONIC,&t1);
+    slowest=MAX(slowest,(t1.tv_sec-t0.tv_sec)+(t1.tv_nsec-t0.tv_nsec)/1e9);
+  };
+  DivEngine* e=NULL;
+  for (int i=0; i<count; i++) {
+    if (i%50==0) {
+      if (e!=NULL) e->quit();
+      delete e;
+      e=new DivEngine;
+      e->preInit(true);
+      e->setAudio(DIV_AUDIO_DUMMY);
+      if (!e->init()) return 1;
+      if (!e->changeSystem(0,(i%100)?DIV_SYSTEM_PS1:DIV_SYSTEM_SNES,false)) return 1;
+    }
+    std::vector<unsigned char> bad=wav;
+    // the header more often than the wave
+    for (unsigned int n=rnd(4); n>0; n--) {
+      unsigned int at=rnd(2)?rnd(120):rnd(bad.size());
+      bad[at]=anyByte();
+    }
+    if (rnd(8)==0) bad.resize(rnd(bad.size()));
+    if (!put("bad.wav",bad)) return 1;
+    String s;
+    if (rnd(4)==0) {
+      s+=String("<control> note_offset=")+values[rnd(numValues)];
+      s+=String(" octave_offset=")+values[rnd(numValues)];
+      s+=String("\n#define $x ")+values[rnd(numValues)]+"\n";
+    }
+    for (unsigned int r=1+rnd(3); r>0; r--) {
+      s+=rnd(6)?"<region> ":"<group> ";
+      s+=rnd(3)?"sample=good.wav":"sample=bad.wav";
+      for (unsigned int n=rnd(7); n>0; n--) {
+        s+=String(" ")+keys[rnd(numKeys)];
+        s+=String("=")+values[rnd(numValues)];
+      }
+      s+="\n";
+    }
+    if (rnd(3)==0) for (unsigned int n=1+rnd(4); n>0; n--) {
+      unsigned int at=rnd(s.size());
+      s[at]="<>=/*\"$# \n\t\\\0\377ak9"[rnd(17)];
+    }
+    if (i==0) s="<region> sample=good.wav";
+    if (!put("damaged.sfz",std::vector<unsigned char>(s.begin(),s.end()))) return 1;
+    timed([&]() {
+      std::vector<DivInstrument*> got=e->instrumentFromFile((dir+"/damaged.sfz").c_str());
+      if (!got.empty()) sfzIn++;
+      else if (i==0) goodSfz=false;
+      for (DivInstrument* j: got) delete j;
+    });
+  }
+  if (e!=NULL) e->quit();
+  delete e;
+
+  // the bell song, uncompressed, with a few bytes changed or its end missing
+  std::vector<unsigned char> fur;
+  {
+    std::vector<unsigned char> song;
+    if (!fileBytes("papers/ps1-examples/pitchmod-bell.fur",song)) { printf("damaged: no example song\n"); return 1; }
+    DivEngine o;
+    o.preInit(true);
+    o.setAudio(DIV_AUDIO_DUMMY);
+    if (!o.init()) return 1;
+    unsigned char* b=new unsigned char[song.size()];
+    memcpy(b,song.data(),song.size());
+    if (!o.load(b,song.size(),"bell.fur")) return 1;
+    SafeWriter* w=o.saveFur();
+    if (w==NULL) return 1;
+    fur.assign(w->getFinalBuf(),w->getFinalBuf()+w->size());
+    w->finish();
+    delete w;
+  }
+  DivEngine l;
+  l.preInit(true);
+  l.setAudio(DIV_AUDIO_DUMMY);
+  if (!l.init()) return 1;
+  for (int i=0; i<count; i++) {
+    std::vector<unsigned char> bad=fur;
+    if (i>0) {
+      for (unsigned int n=1+rnd(4); n>0; n--) {
+        unsigned int at=16+(rnd(2)?rnd(bad.size()-16):rnd(MIN((unsigned int)bad.size()-16,1024u)));
+        bad[at]=anyByte();
+      }
+      if (rnd(8)==0) bad.resize(16+rnd(bad.size()-16));
+    }
+    if (getenv("DAMAGED_KEEP") && !put("damaged.fur",bad)) return 1;
+    unsigned char* b=new unsigned char[bad.size()];
+    memcpy(b,bad.data(),bad.size());
+    timed([&]() {
+      if (l.load(b,bad.size(),"damaged.fur")) {
+        furIn++;
+        // and it plays, for about a third of a second
+        std::vector<float> bufs[DIV_MAX_OUTPUTS];
+        float* out[DIV_MAX_OUTPUTS];
+        for (int j=0; j<DIV_MAX_OUTPUTS; j++) {
+          bufs[j].resize(1024);
+          out[j]=bufs[j].data();
+        }
+        l.play();
+        for (int j=0; j<16; j++) l.nextBuf(NULL,out,0,2,1024);
+        l.stop();
+      }
+      else if (i==0) goodFur=false;
+    });
+  }
+  // more channels or chips than there is room for, with every count in agreement
+  int tooMany=0;
+  {
+    // channels, chips, then the chip: its id and its channels
+    size_t at=0;
+    for (size_t j=16; j+8<=fur.size() && !at; j++) {
+      if (fur[j]==24 && !fur[j+1] && fur[j+2]==1 && !fur[j+3] && fur[j+6]==24 && !fur[j+7]) at=j;
+    }
+    if (!at) { printf("damaged: no chip list in the song\n"); return 1; }
+    for (int chips=1; chips<=33; chips+=32) {
+      const int perChip=(chips==1)?200:1;
+      std::vector<unsigned char> list;
+      auto put16=[&](int v) { list.push_back(v&255); list.push_back(v>>8); };
+      put16(chips*perChip);
+      put16(chips);
+      for (int j=0; j<chips; j++) {
+        list.push_back(fur[at+4]);
+        list.push_back(fur[at+5]);
+        put16(perChip);
+        list.insert(list.end(),fur.begin()+at+8,fur.begin()+at+20);
+      }
+      std::vector<unsigned char> bad(fur.begin(),fur.begin()+at);
+      bad.insert(bad.end(),list.begin(),list.end());
+      bad.insert(bad.end(),fur.begin()+at+20,fur.end());
+      unsigned char* b=new unsigned char[bad.size()];
+      memcpy(b,bad.data(),bad.size());
+      bool in=l.load(b,bad.size(),"damaged.fur");
+      printf("  %d chip(s) of %d channel(s): %s\n",chips,perChip,in?"loaded":l.getLastError().c_str());
+      if (!in && l.getLastError().find("too many")!=String::npos) tooMany++;
+    }
+  }
+  bool ok=goodSfz && goodFur && sfzIn>count/4 && sfzIn<count && furIn>count/4 && furIn<count && tooMany==2 && slowest<20.0;
+  printf("damaged: %d of %d SFZ files and %d of %d songs loaded, the slowest took %.2f s; the good ones: %s\n",sfzIn,count,furIn,count,slowest,(goodSfz && goodFur)?"loaded":"FAIL");
+  printf("damaged: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
 int main(int argc, char** argv) {
   const char* mode=argc>1?argv[1]:"on";
   if (strcmp(mode,"spu")==0) return spuArm(argc>2?argv[2]:"/tmp",argc>3?argv[3]:NULL);
@@ -3883,6 +4121,8 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"envlen")==0) return envLenArm();
   if (strcmp(mode,"alignloop")==0) return alignLoopArm();
   if (strcmp(mode,"sfz")==0) return withLogClosed(sfzArm(argc>2?argv[2]:"/tmp/ps1spu-sfz"));
+  if (strcmp(mode,"formats")==0) return withLogClosed(formatsArm());
+  if (strcmp(mode,"damaged")==0) return withLogClosed(damagedArm(argc>2?argv[2]:"/tmp/ps1spu-damaged",argc>3?atoi(argv[3]):1500));
   if (strcmp(mode,"ps2song")==0) {
     if (argc<4) { printf("usage: ps1spu_test ps2song <in.fur> <out.fur>\n"); return 1; }
     return ps2SongArm(argv[2],argv[3]);
@@ -3912,6 +4152,10 @@ int main(int argc, char** argv) {
     if (strcmp(mode,"special")==0) return specialArm(e,argc>2?argv[2]:NULL);
     if (strcmp(mode,"fxtoggle")==0) return fxToggleArm(e);
     return pmodArm(e);
+  }
+  if (strcmp(mode,"on")!=0 && strcmp(mode,"off")!=0 && strcmp(mode,"two")!=0 && strcmp(mode,"time")!=0 && strcmp(mode,"envoff")!=0 && strcmp(mode,"clock")!=0 && strcmp(mode,"adsr")!=0 && strcmp(mode,"pan")!=0) {
+    printf("no such mode: %s\n",mode);
+    return 2;
   }
   bool noteOn=strcmp(mode,"off")!=0;
   bool two=strcmp(mode,"two")==0;

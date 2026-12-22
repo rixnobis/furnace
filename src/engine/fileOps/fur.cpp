@@ -17,6 +17,7 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
+#include <cmath>
 #include "fileOpsCommon.h"
 
 struct PatToWrite {
@@ -851,14 +852,21 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
       // system definition
       ds.masterVol=reader.readF();
       ds.chans=(unsigned short)reader.readS();
-      ds.systemLen=(unsigned short)reader.readS();
+      unsigned short chipCount=reader.readS();
 
-      if (ds.systemLen<1) {
+      if (chipCount<1) {
         logE("zero chips!");
         lastError="zero chips!";
         delete[] file;
         return false;
       }
+      if (chipCount>DIV_MAX_CHIPS || ds.chans>DIV_MAX_CHANS) {
+        logE("too many chips or channels! (%d, %d)",chipCount,ds.chans);
+        lastError="too many chips or channels!";
+        delete[] file;
+        return false;
+      }
+      ds.systemLen=chipCount;
 
       // TODO: remove after implementing dynamic stuff
       for (int i=0; i<DIV_MAX_CHIPS; i++) {
@@ -924,7 +932,7 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
 
       // patchbay
       unsigned int conns=reader.readI();
-      if (conns>0) ds.patchbay.reserve(conns);
+      if (conns>0) ds.patchbay.reserve(MIN(conns,(unsigned int)(reader.size()/4)));
       for (unsigned int i=0; i<conns; i++) {
         ds.patchbay.push_back((unsigned int)reader.readI());
       }
@@ -936,7 +944,7 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
       memset(seenElement,0,DIV_ELEMENT_MAX*sizeof(bool));
       logD("elements present in this song:");
       while (hasElement) {
-        DivFileElementType elementType=(DivFileElementType)reader.readC();
+        DivFileElementType elementType=(DivFileElementType)(unsigned char)reader.readC();
         if (elementType<DIV_ELEMENT_MAX) {
           if (seenElement[elementType]) {
             logE("duplicate element type!");
@@ -1033,6 +1041,12 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
       if (subSongPtr.empty()) {
         logE("song is empty!");
         lastError="song is empty!";
+        delete[] file;
+        return false;
+      }
+      if (subSongPtr.size()>256) {
+        logE("too many subsongs!");
+        lastError="too many subsongs!";
         delete[] file;
         return false;
       }
@@ -1334,7 +1348,7 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
       for (int i=0; i<ds.sampleLen; i++) {
         samplePtr.push_back(reader.readI());
       }
-      patPtr.reserve(numberOfPats);
+      patPtr.reserve(MIN((size_t)numberOfPats,reader.size()/4));
       for (int i=0; i<numberOfPats; i++) patPtr.push_back(reader.readI());
 
       logD("reading orders (%d)...",subSong->ordersLen);
@@ -1563,7 +1577,7 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
 
         // patchbay
         unsigned int conns=reader.readI();
-        if (conns>0) ds.patchbay.reserve(conns);
+        if (conns>0) ds.patchbay.reserve(MIN(conns,(unsigned int)(reader.size()/4)));
         for (unsigned int i=0; i<conns; i++) {
           ds.patchbay.push_back((unsigned int)reader.readI());
         }
@@ -2455,6 +2469,20 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
     } else if (ds.version<237 && ds.compatFlags.linearPitch!=0) {
       addWarning("this song used partial pitch linearity, which has been removed from Furnace. you may have to adjust your song.");
     }
+    // a damaged file may hold values that cannot be played
+    auto playable=[](float& v, float low, float high, float def) {
+      if (!std::isfinite(v)) v=def;
+      v=CLAMP(v,low,high);
+    };
+    for (DivSubSong* i: ds.subsong) playable(i->hz,0.1f,20000.0f,60.0f);
+    playable(ds.tuning,1.0f,100000.0f,440.0f);
+    playable(ds.masterVol,-1000.0f,1000.0f,1.0f);
+    for (int i=0; i<ds.systemLen; i++) {
+      playable(ds.systemVol[i],-1000.0f,1000.0f,1.0f);
+      playable(ds.systemPan[i],-1000.0f,1000.0f,0.0f);
+      playable(ds.systemPanFR[i],-1000.0f,1000.0f,0.0f);
+    }
+
     ds.recalcChans();
 
     if (active) quitDispatch();

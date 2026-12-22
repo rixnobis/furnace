@@ -1,0 +1,52 @@
+name: PS1 tests
+
+on:
+  push:
+    branches: ps1
+  pull_request:
+    branches: ps1
+  workflow_dispatch:
+
+concurrency:
+  group: ps1-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ps1-tests:
+    name: ps1spu_test with sanitizers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7.0.0
+      with:
+        submodules: recursive
+
+    - name: Configure
+      run: |
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_FLAGS_RELEASE="-O1 -g1" -DCMAKE_CXX_FLAGS_RELEASE="-O1 -g1" \
+          -DCMAKE_C_FLAGS="-fsanitize=address,undefined,float-cast-overflow -fno-sanitize=shift-base -fno-sanitize-recover=undefined,float-cast-overflow -fno-omit-frame-pointer" \
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined,float-cast-overflow -fno-sanitize=shift-base -fno-sanitize-recover=undefined,float-cast-overflow -fno-omit-frame-pointer" \
+          -DBUILD_GUI=OFF -DWITH_RENDER_OPENGL=OFF -DWITH_RENDER_OPENGL1=OFF -DUSE_SDL2=OFF -DWITH_JACK=OFF -DWITH_PORTAUDIO=OFF -DUSE_RTMIDI=OFF \
+          -DWITH_LOCALE=OFF -DWITH_DEMOS=OFF -DWITH_INSTRUMENTS=OFF -DWITH_WAVETABLES=OFF
+
+    - name: Build
+      run: cmake --build build --target ps1spu_test --parallel "$(nproc)"
+
+    - name: Run
+      env:
+        ASAN_OPTIONS: detect_leaks=0
+        UBSAN_OPTIONS: print_stacktrace=1
+        DAMAGED_KEEP: 1
+        PS1_TEST_LOGS: ${{ runner.temp }}/ps1-tests
+      run: scripts/ps1-tests.sh build/ps1spu_test
+
+    - name: Upload logs
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: ps1-tests-logs
+        path: |
+          ${{ runner.temp }}/ps1-tests/*.log
+          ${{ runner.temp }}/ps1-tests/damaged
