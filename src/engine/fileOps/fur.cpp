@@ -851,14 +851,21 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
       // system definition
       ds.masterVol=reader.readF();
       ds.chans=(unsigned short)reader.readS();
-      ds.systemLen=(unsigned short)reader.readS();
+      unsigned short chipCount=reader.readS();
 
-      if (ds.systemLen<1) {
+      if (chipCount<1) {
         logE("zero chips!");
         lastError="zero chips!";
         delete[] file;
         return false;
       }
+      if (chipCount>DIV_MAX_CHIPS || ds.chans>DIV_MAX_CHANS) {
+        logE("too many chips or channels! (%d, %d)",chipCount,ds.chans);
+        lastError="too many chips or channels!";
+        delete[] file;
+        return false;
+      }
+      ds.systemLen=chipCount;
 
       // TODO: remove after implementing dynamic stuff
       for (int i=0; i<DIV_MAX_CHIPS; i++) {
@@ -1033,6 +1040,12 @@ bool DivEngine::loadFur(unsigned char* file, size_t len, int variantID) {
       if (subSongPtr.empty()) {
         logE("song is empty!");
         lastError="song is empty!";
+        delete[] file;
+        return false;
+      }
+      if (subSongPtr.size()>255) {
+        logE("too many subsongs!");
+        lastError="too many subsongs!";
         delete[] file;
         return false;
       }

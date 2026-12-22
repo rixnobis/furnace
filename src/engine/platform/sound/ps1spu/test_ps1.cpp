@@ -3879,6 +3879,11 @@ static int damagedArm(const char* dirPath, int count) {
     seed^=seed<<13; seed^=seed>>17; seed^=seed<<5;
     return seed%n;
   };
+  // one draw to a statement: the order of evaluation inside an expression is up to the compiler
+  auto anyByte=[&]() -> unsigned char {
+    if (rnd(2)) return rnd(2)?0:255;
+    return rnd(256);
+  };
   auto put=[&](const char* name, const std::vector<unsigned char>& body) {
     FILE* f=fopen((dir+"/"+name).c_str(),"wb");
     if (f==NULL) return false;
@@ -3898,6 +3903,7 @@ static int damagedArm(const char* dirPath, int count) {
   const int numKeys=sizeof(keys)/sizeof(*keys);
   const int numValues=sizeof(values)/sizeof(*values);
   int sfzIn=0, furIn=0;
+  bool goodSfz=true, goodFur=true;
   double slowest=0.0;
   auto timed=[&](auto&& what) {
     struct timespec t0, t1;
@@ -3919,22 +3925,37 @@ static int damagedArm(const char* dirPath, int count) {
     }
     std::vector<unsigned char> bad=wav;
     // the header more often than the wave
-    for (unsigned int n=rnd(4); n>0; n--) bad[rnd(2)?rnd(120):rnd(bad.size())]=rnd(2)?(rnd(2)?0:255):rnd(256);
+    for (unsigned int n=rnd(4); n>0; n--) {
+      unsigned int at=rnd(2)?rnd(120):rnd(bad.size());
+      bad[at]=anyByte();
+    }
     if (rnd(8)==0) bad.resize(rnd(bad.size()));
     if (!put("bad.wav",bad)) return 1;
     String s;
-    if (rnd(4)==0) s+=String("<control> note_offset=")+values[rnd(numValues)]+" octave_offset="+values[rnd(numValues)]+"\n#define $x "+values[rnd(numValues)]+"\n";
+    if (rnd(4)==0) {
+      s+=String("<control> note_offset=")+values[rnd(numValues)];
+      s+=String(" octave_offset=")+values[rnd(numValues)];
+      s+=String("\n#define $x ")+values[rnd(numValues)]+"\n";
+    }
     for (unsigned int r=1+rnd(3); r>0; r--) {
       s+=rnd(6)?"<region> ":"<group> ";
       s+=rnd(3)?"sample=good.wav":"sample=bad.wav";
-      for (unsigned int n=rnd(7); n>0; n--) s+=String(" ")+keys[rnd(numKeys)]+"="+values[rnd(numValues)];
+      for (unsigned int n=rnd(7); n>0; n--) {
+        s+=String(" ")+keys[rnd(numKeys)];
+        s+=String("=")+values[rnd(numValues)];
+      }
       s+="\n";
     }
-    if (rnd(3)==0) for (unsigned int n=1+rnd(4); n>0; n--) s[rnd(s.size())]="<>=/*\"$# \n\t\\\0\377ak9"[rnd(17)];
+    if (rnd(3)==0) for (unsigned int n=1+rnd(4); n>0; n--) {
+      unsigned int at=rnd(s.size());
+      s[at]="<>=/*\"$# \n\t\\\0\377ak9"[rnd(17)];
+    }
+    if (i==0) s="<region> sample=good.wav";
     if (!put("damaged.sfz",std::vector<unsigned char>(s.begin(),s.end()))) return 1;
     timed([&]() {
       std::vector<DivInstrument*> got=e->instrumentFromFile((dir+"/damaged.sfz").c_str());
       if (!got.empty()) sfzIn++;
+      else if (i==0) goodSfz=false;
       for (DivInstrument* j: got) delete j;
     });
   }
@@ -3966,7 +3987,10 @@ static int damagedArm(const char* dirPath, int count) {
   for (int i=0; i<count; i++) {
     std::vector<unsigned char> bad=fur;
     if (i>0) {
-      for (unsigned int n=1+rnd(4); n>0; n--) bad[16+(rnd(2)?rnd(bad.size()-16):rnd(MIN((unsigned int)bad.size()-16,1024u)))]=rnd(2)?(rnd(2)?0:255):rnd(256);
+      for (unsigned int n=1+rnd(4); n>0; n--) {
+        unsigned int at=16+(rnd(2)?rnd(bad.size()-16):rnd(MIN((unsigned int)bad.size()-16,1024u)));
+        bad[at]=anyByte();
+      }
       if (rnd(8)==0) bad.resize(16+rnd(bad.size()-16));
     }
     if (getenv("DAMAGED_KEEP") && !put("damaged.fur",bad)) return 1;
@@ -3986,11 +4010,42 @@ static int damagedArm(const char* dirPath, int count) {
         for (int j=0; j<16; j++) l.nextBuf(NULL,out,0,2,1024);
         l.stop();
       }
-      else if (i==0) furIn=-count;
+      else if (i==0) goodFur=false;
     });
   }
-  bool ok=sfzIn>0 && sfzIn<count && furIn>0 && furIn<count && slowest<20.0;
-  printf("damaged: %d of %d SFZ files and %d of %d songs loaded, the slowest took %.2f s\n",sfzIn,count,furIn,count,slowest);
+  // more channels or chips than there is room for, with every count in agreement
+  int tooMany=0;
+  {
+    // channels, chips, then the chip: its id and its channels
+    size_t at=0;
+    for (size_t j=16; j+8<=fur.size() && !at; j++) {
+      if (fur[j]==24 && !fur[j+1] && fur[j+2]==1 && !fur[j+3] && fur[j+6]==24 && !fur[j+7]) at=j;
+    }
+    if (!at) { printf("damaged: no chip list in the song\n"); return 1; }
+    for (int chips=1; chips<=33; chips+=32) {
+      const int perChip=(chips==1)?200:1;
+      std::vector<unsigned char> list;
+      auto put16=[&](int v) { list.push_back(v&255); list.push_back(v>>8); };
+      put16(chips*perChip);
+      put16(chips);
+      for (int j=0; j<chips; j++) {
+        list.push_back(fur[at+4]);
+        list.push_back(fur[at+5]);
+        put16(perChip);
+        list.insert(list.end(),fur.begin()+at+8,fur.begin()+at+20);
+      }
+      std::vector<unsigned char> bad(fur.begin(),fur.begin()+at);
+      bad.insert(bad.end(),list.begin(),list.end());
+      bad.insert(bad.end(),fur.begin()+at+20,fur.end());
+      unsigned char* b=new unsigned char[bad.size()];
+      memcpy(b,bad.data(),bad.size());
+      bool in=l.load(b,bad.size(),"damaged.fur");
+      printf("  %d chip(s) of %d channel(s): %s\n",chips,perChip,in?"loaded":l.getLastError().c_str());
+      if (!in && l.getLastError().find("too many")!=String::npos) tooMany++;
+    }
+  }
+  bool ok=goodSfz && goodFur && sfzIn>count/4 && sfzIn<count && furIn>count/4 && furIn<count && tooMany==2 && slowest<20.0;
+  printf("damaged: %d of %d SFZ files and %d of %d songs loaded, the slowest took %.2f s; the good ones: %s\n",sfzIn,count,furIn,count,slowest,(goodSfz && goodFur)?"loaded":"FAIL");
   printf("damaged: %s\n",ok?"PASS":"FAIL");
   return ok?0:1;
 }
@@ -4039,6 +4094,10 @@ int main(int argc, char** argv) {
     if (strcmp(mode,"special")==0) return specialArm(e,argc>2?argv[2]:NULL);
     if (strcmp(mode,"fxtoggle")==0) return fxToggleArm(e);
     return pmodArm(e);
+  }
+  if (strcmp(mode,"on")!=0 && strcmp(mode,"off")!=0 && strcmp(mode,"two")!=0 && strcmp(mode,"time")!=0 && strcmp(mode,"envoff")!=0 && strcmp(mode,"clock")!=0 && strcmp(mode,"adsr")!=0 && strcmp(mode,"pan")!=0) {
+    printf("no such mode: %s\n",mode);
+    return 2;
   }
   bool noteOn=strcmp(mode,"off")!=0;
   bool two=strcmp(mode,"two")==0;
