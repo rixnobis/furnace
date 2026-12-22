@@ -155,6 +155,9 @@ enum FurnaceGUIRenderBackend {
 #define ngettext momo_ngettext
 #endif
 
+// Align Loop Points targets (sampleFixLoopTargets in sampleEdit.cpp, alignments in doAction.cpp)
+#define GUI_SAMPLE_FIX_LOOP_TARGETS 8
+
 #define GUI_EDIT_OCTAVE_MIN -5
 #define GUI_EDIT_OCTAVE_MAX 7
 

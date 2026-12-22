@@ -3613,6 +3613,61 @@ static int slidesArm(const char* songPath) {
   return fails?1:0;
 }
 
+// DivSample::alignLoop: the loop lands on the alignment, keeps every whole block it had, stays in
+// tune, and a loop holding whole periods still does
+static int alignLoopArm() {
+  int cases=0, badAlign=0, badLength=0, badPitch=0, badSeam=0;
+  const int aligns[][2]={{28,28},{2,2},{16,16},{4,16}};
+  const int periods=5;
+  for (const int* al: aligns) {
+    for (int length=100; length<1000; length+=7) {
+      for (int start: {0,1,13,14,15,27,28,333}) {
+        for (int tail: {0,1,40}) {
+          DivSample s;
+          s.depth=DIV_SAMPLE_DEPTH_16BIT;
+          s.centerRate=32000;
+          s.init(start+length+tail);
+          for (unsigned int i=0; i<s.samples; i++) s.data16[i]=(short)round(16000.0*sin(2.0*M_PI*periods*(double)i/length));
+          s.loop=true;
+          s.loopStart=start;
+          s.loopEnd=start+length;
+          if (s.alignLoop(al[0],al[1],DIV_RESAMPLE_LINEAR)!=DIV_ALIGN_LOOP_OK) { badAlign++; continue; }
+          cases++;
+          int newLength=s.loopEnd-s.loopStart;
+          int want=MAX(al[1],((length+al[1]/2)/al[1])*al[1]);
+          if (s.loopStart<0 || s.loopEnd>(int)s.samples || s.loopStart%al[0] || newLength%al[1]) badAlign++;
+          if (newLength!=want) badLength++;
+          // centerRate is a whole number of Hz
+          if (fabs((double)s.centerRate-32000.0*want/length)>1.01) badPitch++;
+          // one full loop apart, the wave is the same
+          for (int i=0; s.loopEnd+i<(int)s.samples && i<8; i++) {
+            if (abs(s.data16[s.loopStart+i]-s.data16[s.loopEnd+i])>400) { badSeam++; break; }
+          }
+        }
+      }
+    }
+  }
+  DivSample none;
+  none.depth=DIV_SAMPLE_DEPTH_16BIT;
+  none.centerRate=32000;
+  none.init(20);
+  bool refused=none.alignLoop(28,28,DIV_RESAMPLE_LINEAR)==DIV_ALIGN_LOOP_INVALID;
+  // the rate stops at 384 kHz, short of the length asked for: the loop still comes out one block long
+  DivSample tiny;
+  tiny.depth=DIV_SAMPLE_DEPTH_16BIT;
+  tiny.centerRate=96000;
+  tiny.init(1000);
+  tiny.loop=true;
+  tiny.loopStart=0;
+  tiny.loopEnd=1;
+  bool tinyOK=tiny.alignLoop(16,16,DIV_RESAMPLE_LINEAR)==DIV_ALIGN_LOOP_OK && tiny.loopStart==0 && tiny.loopEnd==16;
+  printf("alignloop: one-sample loop at 96 kHz: %s\n",tinyOK?"OK":"FAIL");
+  bool ok=tinyOK && cases>0 && !badAlign && !badLength && !badPitch && !badSeam && refused;
+  printf("alignloop: %d loops; off the alignment %d, wrong length %d, out of tune %d, seam broken %d; no loop refused: %s\n",cases,badAlign,badLength,badPitch,badSeam,refused?"yes":"no");
+  printf("alignloop: %s\n",ok?"PASS":"FAIL");
+  return ok?0:1;
+}
+
 int main(int argc, char** argv) {
   const char* mode=argc>1?argv[1]:"on";
   if (strcmp(mode,"spu")==0) return spuArm(argc>2?argv[2]:"/tmp",argc>3?argv[3]:NULL);
@@ -3625,6 +3680,7 @@ int main(int argc, char** argv) {
   if (strcmp(mode,"xmrel")==0) return xmRelArm(argc>2?argv[2]:"papers/ps1-examples/keynote.fur");
   if (strcmp(mode,"fmt")==0) return fmtArm();
   if (strcmp(mode,"envlen")==0) return envLenArm();
+  if (strcmp(mode,"alignloop")==0) return alignLoopArm();
   if (strcmp(mode,"ps2song")==0) {
     if (argc<4) { printf("usage: ps1spu_test ps2song <in.fur> <out.fur>\n"); return 1; }
     return ps2SongArm(argv[2],argv[3]);
